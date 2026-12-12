@@ -39,13 +39,12 @@ import {
 } from "@/lib/composio/pending";
 import { getAccountStore } from "@/lib/accounts";
 import { createSupabaseMemoryService } from "@/memory";
+import { CONTEXT_MESSAGE_LIMIT, buildTurnContext } from "@/lib/context/builder";
 import {
-  appendDiscussTurn,
-  compactDiscussFile,
-  forgetDiscussLines,
-  loadDiscussTail,
-  parseDiscussHistory,
-} from "@/whatsapp/discuss";
+  createSupabaseContextStore,
+  eraseMessagesMentioning,
+} from "@/lib/context/supabase-store";
+import { ACTION_KINDS, recordAction } from "@/lib/actions/ledger";
 import { agentSharedDir, parseFileReferences, resolveAgentFiles } from "@/whatsapp/agent-files";
 import {
   clearPendingReminder,
@@ -200,6 +199,13 @@ export async function POST(request: Request): Promise<Response> {
       title: "Sahbi answer",
       url: published.url,
     });
+    await recordAction({
+      userId: user.id,
+      kind: ACTION_KINDS.page,
+      summary: `نشرت صفحة جواب طويلة: ${published.url}`,
+      tool: "publishTextPage",
+      result: { url: published.url, slug: published.slug },
+    });
     return published.url;
   };
 
@@ -318,7 +324,7 @@ export async function POST(request: Request): Promise<Response> {
     },
     // Image requests: draw the picture and send it as a real WhatsApp
     // image. Null means "not an image request", so the text paths answer.
-    imageReply: async ({ phone, text }) => {
+    imageReply: async ({ text }) => {
       // An analysed file is text to read, never an image-generation request.
       if (text.startsWith("[file] ")) return null;
       // "اعمللي صفحة فيها صورة" is a page, not an image.
@@ -326,16 +332,14 @@ export async function POST(request: Request): Promise<Response> {
       const intent = parseImageRequest(text);
       if (!intent) return null;
 
-      // Keep the per-user discussion memory coherent: the next message
-      // ("هاذي بحر و نخلة؟") must know what was drawn.
-      const remember = async (reply: string): Promise<void> => {
-        await appendDiscussTurn(phone, "user", text).catch(() => {});
-        await appendDiscussTurn(phone, "assistant", reply).catch(() => {});
-      };
+      // Keep the conversation coherent: the inbound message is already in
+      // `messages`, and the outbound reply is logged by the sender with its
+      // Meta id. No local file, no duplicate row here.
+      const remember = async (): Promise<void> => {};
 
       if (intent.kind === "needs_prompt") {
         const reply = "شنوة تحب نرسملك؟ وصفلي الصورة شوية 😎";
-        await remember(reply);
+        await remember();
         return { kind: "text", text: reply };
       }
 
@@ -363,7 +367,7 @@ export async function POST(request: Request): Promise<Response> {
         // executed by the agent tools). Never a shared/global token here:
         // WhatsApp image requests use the built-in generator only.
         const image = await generateImage({ prompt, timeoutMs: 45_000 });
-        await remember(`[صورة تولدت: ${intent.prompt}]`);
+        await remember();
         return {
           kind: "image",
           bytes: image.bytes,
@@ -375,37 +379,26 @@ export async function POST(request: Request): Promise<Response> {
           error: error instanceof Error ? error.message : String(error),
         });
         const reply = "Samahni, ma najamch na3mel el taswira taw 🙏 A3awed jarreb ba3d chweya.";
-        await remember(reply);
+        await remember();
         return { kind: "text", text: reply };
       }
     },
     fastReply: async ({ phone, text, quotedText }) => {
       const admin = getSupabaseAdmin();
 
-      const finish = async (
-        reply: string,
-        options?: { remember?: boolean },
-      ): Promise<string> => {
-        let final = reply;
-        if (needsExternalPage(reply)) {
-          try {
-            final = `✅ هاك الصفحة كاملة:\n${await publishTextPage(phone, reply)}`;
-          } catch (error) {
-            logger.warn("whatsapp.long_answer_publish_failed", {
-              error: error instanceof Error ? error.message : String(error),
-            });
-            final = "ما نجمتش ننشر الصفحة توة 🙏 عاود الطلب بعد شوية.";
-          }
+      // The database is the only memory: the inbound message was recorded by
+      // the webhook core and the sender records the outbound one with its
+      // Meta id. Nothing is written to local files anymore.
+      const finish = async (reply: string): Promise<string> => {
+        if (!needsExternalPage(reply)) return reply;
+        try {
+          return `✅ هاك الصفحة كاملة:\n${await publishTextPage(phone, reply)}`;
+        } catch (error) {
+          logger.warn("whatsapp.long_answer_publish_failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return "ما نجمتش ننشر الصفحة توة 🙏 عاود الطلب بعد شوية.";
         }
-        // Local memory keeps the FULL answer even when the chat gets a link.
-        // Deletion confirmations opt out: they must not recreate the file
-        // they just erased.
-        if (options?.remember !== false) {
-          await appendDiscussTurn(phone, "user", text).catch(() => {});
-          await appendDiscussTurn(phone, "assistant", reply).catch(() => {});
-          await compactDiscussFile(phone).catch(() => {});
-        }
-        return final;
       };
 
       const memoryCommand = parseMemoryCommand(text);
@@ -513,7 +506,6 @@ export async function POST(request: Request): Promise<Response> {
         const counts = await eraseMessageHistory({ admin, userId: user.id, phone });
         return finish(
           `✅ حذفت سجل رسائلك وذاكرة المحادثة (${counts.messages ?? 0} رسالة). حسابك ورصيدك ومهامك بقاو كما هم.`,
-          { remember: false },
         );
       }
 
@@ -540,11 +532,18 @@ export async function POST(request: Request): Promise<Response> {
             text,
           )
         ) {
-          await createTaskWithReminder({
+          const created = await createTaskWithReminder({
             phone,
             title: reminderOffer.title,
             dueAt: reminderOffer.dueAt,
             source: "whatsapp:document",
+          });
+          await recordAction({
+            userId: created.task.user_id,
+            kind: ACTION_KINDS.task,
+            summary: `أنشأت تذكير: ${reminderOffer.title}`,
+            tool: "createTaskWithReminder",
+            result: { taskId: created.task.id, dueAt: reminderOffer.dueAt },
           });
           await clearPendingReminder(phone).catch(() => {});
           return finish(
@@ -591,11 +590,18 @@ export async function POST(request: Request): Promise<Response> {
             "باهي، وقتاش تحب نذكرك؟ قولي مثلاً: فكرني بعد 10 دقائق، ولا غدوة الساعة 9 😎",
           );
         }
-        await createTaskWithReminder({
+        const created = await createTaskWithReminder({
           phone,
           title: reminder.title,
           dueAt: reminder.dueAt.toISOString(),
           source: "whatsapp:fast",
+        });
+        await recordAction({
+          userId: created.task.user_id,
+          kind: ACTION_KINDS.task,
+          summary: `أنشأت تذكير: ${reminder.title}`,
+          tool: "createTaskWithReminder",
+          result: { taskId: created.task.id, dueAt: reminder.dueAt.toISOString() },
         });
         const subject =
           reminder.title === DEFAULT_REMINDER_TITLE ? "" : `: ${reminder.title}`;
@@ -685,12 +691,10 @@ export async function POST(request: Request): Promise<Response> {
             await memory.preferences.remove(user.id, pref.key);
           }
           // The old turns that mention it must go too, otherwise the model
-          // quotes back what the user just deleted.
-          await forgetDiscussLines(
-            phone,
-            memoryCommand.query === "all"
-              ? ["تذكر", "remember", "اسمي", "je m'appelle", "حفظت"]
-              : matches.map((pref) => pref.value),
+          // quotes back what the user just deleted. Database-side now.
+          await eraseMessagesMentioning(
+            user.id,
+            matches.map((pref) => pref.value),
           ).catch(() => {});
           return finish(
             `✅ مسحت ${matches.length} معلومة: ${matches.map((pref) => `«${pref.value}»`).join("، ")}`,
@@ -815,6 +819,13 @@ export async function POST(request: Request): Promise<Response> {
             html,
             baseUrl,
           });
+          await recordAction({
+            userId: user.id,
+            kind: ACTION_KINDS.page,
+            summary: `عدّلت صفحتك: ${last.url}`,
+            tool: "page_edit",
+            result: { url: last.url, slug: last.slug },
+          });
           return finish(`✅ عدّلت صفحتك:\n${last.url}\nالرابط نفسه ما تبدّلش.`);
         } catch (error) {
           logger.warn("whatsapp.page_edit_failed", {
@@ -856,6 +867,13 @@ export async function POST(request: Request): Promise<Response> {
               title: "Sahbi dashboard",
               url: published.url,
             });
+            await recordAction({
+              userId: user.id,
+              kind: ACTION_KINDS.dashboard,
+              summary: `نشرت لوحتك الخاصة: ${published.url}`,
+              tool: "dashboard",
+              result: { url: published.url, slug },
+            });
             return finish(
               `📊 لوحتك الخاصة جاهزة:\n${published.url}\nالرابط خاص بيك أنت وحدك، ما تشاركوش مع غيرك.`,
             );
@@ -896,6 +914,13 @@ export async function POST(request: Request): Promise<Response> {
             url: published.url,
             html,
             baseUrl: myPagesBaseUrl(),
+          });
+          await recordAction({
+            userId: user.id,
+            kind: ACTION_KINDS.page,
+            summary: `نشرت صفحة جديدة: ${published.url}`,
+            tool: "page_publish",
+            result: { url: published.url, slug: published.slug },
           });
           return finish(
             `✅ صفحتك جاهزة:\n${published.url}\nما نبعتلكش الكود هنا. حل الرابط، وإذا تحب نبدل حاجة قلّي شنوة.`,
@@ -1029,8 +1054,24 @@ export async function POST(request: Request): Promise<Response> {
             const failed = appActionResultFailed(result);
             if (failed) {
               logger.warn("whatsapp.email_failed_result", {});
+              await recordAction({
+                userId: user.id,
+                kind: ACTION_KINDS.email,
+                status: "failed",
+                summary: `فشل إرسال بريد لـ ${email.to}`,
+                tool: "GMAIL_SEND_EMAIL",
+                result,
+                error: "composio_reported_failure",
+              });
               return finish(`❌ الإرسال ما نجحش لـ ${email.to}. عاود جرّب ولا اربط Gmail من جديد.`);
             }
+            await recordAction({
+              userId: user.id,
+              kind: ACTION_KINDS.email,
+              summary: `أرسلت بريداً فعلياً لـ ${email.to}`,
+              tool: "GMAIL_SEND_EMAIL",
+              result,
+            });
             return finish(`✅ البريد اتبعت فعلياً لـ ${email.to}.`);
           } catch (error) {
             logger.warn("whatsapp.email_send_failed", {
@@ -1180,44 +1221,18 @@ export async function POST(request: Request): Promise<Response> {
         );
       }
 
-      // Normal chat: compact per-user memory from the local discuss
-      // file, one short model call, no shared agent chat, no tool
-      // round-trips. The file is appended here; the database log is
-      // written by the webhook core (inbound) and sender (outbound).
-      const history = parseDiscussHistory(await loadDiscussTail(phone));
-      // Durable memory injected on every turn: saved preferences and
-      // pending tasks stay in context until the user closes them.
-      let memoryBlock = "";
-      try {
-        const memory = createSupabaseMemoryService();
-        const user = await memory.accounts.getOrCreateByPhone(phone);
-        const allPrefs = await memory.preferences.list(user.id);
-        const name = allPrefs.find((pref) => pref.key === "profile:name")?.value;
-        const memos = allPrefs.filter((pref) => pref.key.startsWith("memo:"));
-        const openTasks = await memory.commitments.list(user.id, { status: "open" });
-        const parts: string[] = [];
-        if (name) {
-          parts.push(`اسم المستخدم: ${name}. نادِه باسمه أحياناً بلطف، بلا إفراط.`);
-        }
-        if (memos.length > 0) {
-          parts.push(`ما تتفكر من المستخدم: ${memos.map((pref) => pref.value).join(" | ")}`);
-        }
-
-        if (openTasks.length > 0) {
-          parts.push(
-            `مهام مفتوحة (تابعها حتى تكمل ولا يلغيها المستخدم): ${openTasks
-              .slice(0, 6)
-              .map(
-                (task, i) =>
-                  `${i + 1}) ${task.title}${task.due_at ? ` (${String(task.due_at).slice(0, 16).replace("T", " ")})` : ""}`,
-              )
-              .join(" ; ")}`,
-          );
-        }
-        memoryBlock = parts.join("\n");
-      } catch {
-        memoryBlock = "";
-      }
+      // Unified memory: Supabase is the only source of truth. Short-term
+      // history = the last messages of THIS user, plus the deterministic
+      // action ledger and pending approvals. No local file is read or written.
+      const memory = createSupabaseMemoryService();
+      const user = await memory.accounts.getOrCreateByPhone(phone);
+      const context = await buildTurnContext({
+        store: createSupabaseContextStore(),
+        userId: user.id,
+        messageLimit: CONTEXT_MESSAGE_LIMIT,
+      });
+      const history = context.history;
+      const memoryBlock = context.durable;
       const promptParts = [
         "Tu es Sahbi, assistant tunisien amical sur WhatsApp.",
         "Réponds dans la langue du message, en dialecte tunisien naturel" ,
@@ -1462,11 +1477,8 @@ export async function POST(request: Request): Promise<Response> {
       // Either the link or the honest failure went out: never the long text.
       return true;
     },
-    rememberExchange: async ({ phone, userText, answer }) => {
-      await appendDiscussTurn(phone, "user", userText).catch(() => {});
-      await appendDiscussTurn(phone, "assistant", answer).catch(() => {});
-      await compactDiscussFile(phone).catch(() => {});
-    },
+    // Inbound and outbound turns are already persisted with their Meta ids by
+    // the webhook core and the sender: no second local copy exists anymore.
     sender: {
       // Last gate before WhatsApp: code or over-long text NEVER leaves as a
       // message, whichever path produced it. It becomes a page + link.
