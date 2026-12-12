@@ -362,6 +362,7 @@ describe("Meta webhook core", () => {
       phone: "+21628287799",
       text: "[تفريغ صوتي] فكرني بعد 5 دقائق",
       quotedText: null,
+      messageId: "wamid.v4",
     });
     expect(agentCalls).toHaveLength(0);
     expect(sent).toEqual([{ to: "+21628287799", text: "✅ باهي، باش نفكرك" }]);
@@ -618,6 +619,7 @@ describe("Meta webhook core", () => {
       phone: "+21628287799",
       text: "salem",
       quotedText: null,
+      messageId: "wamid.5",
     });
     expect(agentCalls).toHaveLength(0);
     expect(sent).toEqual([{ to: "+21628287799", text: "Ahla bik !" }]);

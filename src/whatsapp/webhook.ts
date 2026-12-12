@@ -193,6 +193,8 @@ export interface WebhookDeps {
     phone: string;
     text: string;
     quotedText: string | null;
+    /** The inbound Meta id, already stored: never duplicate it in history. */
+    messageId: string;
   }): Promise<string | null>;
   media?: MediaPipeline;
   logger?: WebhookLogger;
@@ -609,6 +611,7 @@ export async function handleMetaWebhook(
             phone,
             text: plainText,
             quotedText: quotedResolved,
+            messageId: message.messageId,
           });
           if (reply && reply.trim().length > 0) {
             await deps.sender.send({ to: phone, text: stripClosingPressure(reply) });

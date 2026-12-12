@@ -417,7 +417,7 @@ export async function POST(request: Request): Promise<Response> {
         return { kind: "text", text: reply };
       }
     },
-    brainReply: async ({ phone, text, quotedText }) => {
+    brainReply: async ({ phone, text, quotedText, messageId }) => {
       const admin = getSupabaseAdmin();
 
       // The database is the only memory: the inbound message was recorded by
@@ -1318,6 +1318,9 @@ export async function POST(request: Request): Promise<Response> {
         store: createSupabaseContextStore(),
         userId: user.id,
         messageLimit: CONTEXT_MESSAGE_LIMIT,
+        // The inbound message is already stored; appending it again would
+        // duplicate the current turn in the model history.
+        excludeWaMessageId: messageId,
       });
       const history = context.history;
       const memoryBlock = context.durable;
