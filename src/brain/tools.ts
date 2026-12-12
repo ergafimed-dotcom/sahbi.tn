@@ -41,6 +41,22 @@ type BrainToolName = (typeof BRAIN_TOOLS)[number];
 /** Actions that leave the machine or touch a third party: explicit yes first. */
 const CONFIRM_REQUIRED = new Set<BrainToolName>(["sahbi_app_execute"]);
 
+/**
+ * Only real side effects belong in the ledger. Reads (context, task list,
+ * memory search, app status) would flood it with noise and, worse, with
+ * "failed" rows the next turn could mistake for real failed actions.
+ */
+const LOGGED_TOOLS = new Set<BrainToolName>([
+  "sahbi_memory_save",
+  "sahbi_task_create",
+  "sahbi_task_complete",
+  "sahbi_task_snooze",
+  "sahbi_page_publish",
+  "sahbi_dashboard_link",
+  "sahbi_app_connect",
+  "sahbi_app_execute",
+]);
+
 const APPROVAL_TTL_MS = 10 * 60 * 1000;
 
 function isBrainTool(name: string): name is BrainToolName {
@@ -153,7 +169,7 @@ export async function executeBrainTool(input: {
   if (CONFIRM_REQUIRED.has(name)) {
     try {
       const approvals = createSupabaseApprovalService();
-      const summary = summarize(name, input.args);
+      const summary = `بانتظار تأكيدك: ${String(input.args.toolSlug ?? name).slice(0, 100)}`;
       const approval = await approvals.request({
         user_id: input.userId,
         action_type: "external_api",
@@ -192,30 +208,34 @@ export async function executeBrainTool(input: {
     const result = await callTool(name, { ...input.args, phone: input.phone });
     const text = result.content.map((part) => part.text).join("\n");
     const isError = Boolean(result.isError);
-    await recordAction({
-      userId: input.userId,
-      kind: actionKind(name),
-      status: isError ? "failed" : "completed",
-      summary: summarize(name, input.args),
-      tool: name,
-      payload: input.args,
-      result: isError ? null : text.slice(0, 4000),
-      error: isError ? text.slice(0, 500) : null,
-      traceId: input.traceId ?? null,
-    });
+    if (LOGGED_TOOLS.has(name)) {
+      await recordAction({
+        userId: input.userId,
+        kind: actionKind(name),
+        status: isError ? "failed" : "completed",
+        summary: summarize(name, input.args),
+        tool: name,
+        payload: input.args,
+        result: isError ? null : text.slice(0, 4000),
+        error: isError ? text.slice(0, 500) : null,
+        traceId: input.traceId ?? null,
+      });
+    }
     return { text: text || "OK", isError };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    await recordAction({
-      userId: input.userId,
-      kind: actionKind(name),
-      status: "failed",
-      summary: summarize(name, input.args),
-      tool: name,
-      payload: input.args,
-      error: message.slice(0, 500),
-      traceId: input.traceId ?? null,
-    });
+    if (LOGGED_TOOLS.has(name)) {
+      await recordAction({
+        userId: input.userId,
+        kind: actionKind(name),
+        status: "failed",
+        summary: summarize(name, input.args),
+        tool: name,
+        payload: input.args,
+        error: message.slice(0, 500),
+        traceId: input.traceId ?? null,
+      });
+    }
     return { text: message, isError: true };
   }
 }

@@ -1136,17 +1136,31 @@ export async function POST(request: Request): Promise<Response> {
           });
           const text = result.content.map((part) => part.text).join("\n");
           const failed = Boolean(result.isError);
-          await recordAction({
-            userId: user.id,
-            kind: ACTION_KINDS.appExecute,
-            status: failed ? "failed" : "completed",
-            summary: `نفّذت ${payload.toolSlug} بعد تأكيدك`,
-            tool: payload.toolSlug,
-            payload: payload.arguments ?? {},
-            result: failed ? null : text.slice(0, 2000),
-            error: failed ? text.slice(0, 400) : null,
-            approvalId: pending.approval_id,
-          });
+          // Resolve the pending ledger row instead of duplicating it.
+          const { data: updated } = await admin
+            .from("action_logs")
+            .update({
+              status: failed ? "failed" : "completed",
+              result: failed ? null : text.slice(0, 2000),
+              error: failed ? text.slice(0, 400) : null,
+              completed_at: new Date().toISOString(),
+            })
+            .eq("approval_id", pending.approval_id)
+            .eq("status", "pending")
+            .select("id");
+          if (!updated || updated.length === 0) {
+            await recordAction({
+              userId: user.id,
+              kind: ACTION_KINDS.appExecute,
+              status: failed ? "failed" : "completed",
+              summary: `نفّذت ${payload.toolSlug} بعد تأكيدك`,
+              tool: payload.toolSlug,
+              payload: payload.arguments ?? {},
+              result: failed ? null : text.slice(0, 2000),
+              error: failed ? text.slice(0, 400) : null,
+              approvalId: pending.approval_id,
+            });
+          }
           return finish(
             failed
               ? `❌ ما نجحتش: ${text.slice(0, 280)}`
