@@ -40,10 +40,14 @@ import {
 import { getAccountStore } from "@/lib/accounts";
 import { createSupabaseApprovalService, createSupabaseMemoryService } from "@/memory";
 import { CONTEXT_MESSAGE_LIMIT, buildTurnContext } from "@/lib/context/builder";
+import { buildUserTurn } from "@/lib/context/follow-up";
 import {
   createSupabaseContextStore,
   eraseMessagesMentioning,
 } from "@/lib/context/supabase-store";
+import { isExplicitConfirmation } from "@/lib/approvals/confirmation";
+import { buildSystemPrompt } from "@/lib/prompt/system-prompt";
+import { selectSkills } from "@/skills/router";
 import { ACTION_KINDS, recordAction } from "@/lib/actions/ledger";
 import { callTool } from "@/mcp/tools";
 import { runBrainTurn } from "@/brain";
@@ -314,7 +318,14 @@ export async function POST(request: Request): Promise<Response> {
           .order("created_at", { ascending: false })
           .range(30, 529);
         const ids = (stale ?? []).map((row) => row.id as string);
-        if (ids.length > 0) await admin.from("messages").delete().in("id", ids);
+        // PostgREST puts `in` filters in the URL: delete in small chunks so a
+        // long id list never turns into a silent 414 and keeps rows forever.
+        for (let index = 0; index < ids.length; index += 50) {
+          await admin
+            .from("messages")
+            .delete()
+            .in("id", ids.slice(index, index + 50));
+        }
       } catch {
         // Never block the reply on retention.
       }
@@ -1053,7 +1064,7 @@ export async function POST(request: Request): Promise<Response> {
       const wantsEmail = Boolean(
         emailAddress && /(ارسل|ابعث|بعث|\bsend\b|\benvoie\b|\benvoyer\b)/i.test(text),
       );
-      const emailConfirmation = /^(أكد|اكد|يكفي|موافق|send it|send|confirm)\s*[!.؟]*$/i.test(text.trim());
+      const emailConfirmation = isExplicitConfirmation(text);
       if (emailConfirmation) {
         const memory = createSupabaseMemoryService();
         const user = await memory.accounts.getOrCreateByPhone(phone);
@@ -1323,49 +1334,20 @@ export async function POST(request: Request): Promise<Response> {
         excludeWaMessageId: messageId,
       });
       const history = context.history;
-      const memoryBlock = context.durable;
-      const promptParts = [
-        "Tu es Sahbi, assistant tunisien amical sur WhatsApp.",
-        "Réponds dans la langue du message, en dialecte tunisien naturel" ,
-        "(ما...ش، موش، باش، قاعد، فمّة، شنوة) si l'utilisateur parle en darja,",
-        "sans mélange marocain/algérien/levantin ni tournures traduites.",
-        "Réponses directes, courtes et organisées. Zéro fait inventé : si une",
-        "info manque, dis-le clairement. Ne mentionne jamais le solde, le code",
-        "d'invitation ou le plan sauf si l'utilisateur demande ses détails.",
-        "Ne colle jamais un long code complet (HTML, CSS, script) dans WhatsApp :",
-        "donne l'essentiel ou un court extrait, et propose de continuer étape par étape.",
-        "Ne renvoie jamais l'utilisateur vers Canva ou un autre site pour faire le travail :",
-        "nous avons nos propres outils de création. S'il demande une image, demande-lui",
-        "simplement ce qu'il veut y voir. Ton direct et confiant, sans excuses répétées.",
-        "Ne prétends JAMAIS avoir envoyé un email ou exécuté une action externe sans outil réel :",
-        "si tu n'as pas l'outil, dis clairement que tu ne peux pas le faire d'ici.",
-        "N'affirme JAMAIS qu'un compte externe (Gmail, Canva, GitHub...) est lié ou ne",
-        "l'est pas : le système vérifie ça chez Composio, toi tu ne devines pas.",
-        "Respecte la mémoire durable ci-dessous et ne la contredis jamais. Si tu n'es",
-        "pas sûr d'un fait récent, dis-le au lieu d'inventer, et cite tes sources.",
-        "Si le message commence par «[تفريغ صوتي]»: résume en points, sors les",
-        "rendez-vous importants, et ne propose un rappel que s'il est clairement utile.",
-        "N'ajoute PAS de question de clôture à chaque réponse. Demande seulement",
-        "quand c'est indispensable pour avancer. Jamais deux fois de suite",
-        "«تحب نعاونك في حاجة أخرى؟» ni ses variantes: si le sujet est fini, termine",
-        "par une phrase courte et calme, ou rien du tout. Ne mets jamais la pression.",
-        "Tu ne connais que cet utilisateur et l'historique fourni ci-dessous.",
-        "Tu as de VRAIS outils (mémoire, tâches, recherche web, pages, applications",
-        "connectées). Utilise-les au lieu de répondre de mémoire quand un fait, une",
-        "action ou une donnée du compte est nécessaire. Ne dis jamais que tu ne peux",
-        "pas faire quelque chose avant d'avoir essayé l'outil correspondant. Si un",
-        "outil échoue, dis la vraie erreur simplement, sans inventer de succès.",
-        "Une action sensible (envoi d'email, publication externe, paiement) revient",
-        "en attente de confirmation: dans ce cas demande un «أكد» explicite et",
-        "n'annonce jamais qu'elle est faite avant la confirmation.",
-      ];
-      if (memoryBlock) {
-        promptParts.push("Mémoire durable de cet utilisateur :", memoryBlock);
-      }
-      const systemPrompt = promptParts.join(" ");
-      const userMessage = quotedText
+      // ONE prompt builder: identity + selected Tunisian skills + live
+      // Africa/Tunis clock + accuracy/tools rules + durable memory.
+      const systemPrompt = buildSystemPrompt({
+        now: new Date(),
+        durable: context.durable,
+        skills: selectSkills(text),
+        degraded: context.degraded,
+        channel: "whatsapp",
+      });
+      const baseUserMessage = quotedText
         ? `[En réponse à : "${quotedText.slice(0, 500)}"]\n${text}`
         : text;
+      // «كمّل»، «بدلو»، «ترجملي»: point explicitly at the previous topic.
+      const userMessage = buildUserTurn(baseUserMessage, history);
       // ONE brain: native function calling + internal tools + the durable
       // context assembled just above. No shared OpenBot chat, no context wipe,
       // no second "fast" path that answers without memory.

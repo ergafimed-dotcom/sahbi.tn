@@ -62,6 +62,15 @@ export async function GET(request: Request): Promise<Response> {
     return { purged: 0, failed: 0 };
   });
 
+  // Retention also runs here: the inline trim in the webhook is best-effort
+  // and would never fire for users who stopped writing.
+  const retention = await trimMessagesPerUser({ keep: 30 }).catch((error) => {
+    logger.error("jobs.retention_failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return { scanned: 0, removed: 0 };
+  });
+
   const accessToken = env[SERVER_ENV.whatsappAccessToken];
   const phoneNumberId = env[SERVER_ENV.whatsappPhoneNumberId];
   const apiVersion = env[SERVER_ENV.whatsappApiVersion];
@@ -126,6 +135,6 @@ export async function GET(request: Request): Promise<Response> {
     limit: 20,
   });
 
-  logger.info("jobs.run", { ...summary, deletions });
-  return Response.json({ ...summary, deletions });
+  logger.info("jobs.run", { ...summary, deletions, retention });
+  return Response.json({ ...summary, deletions, retention });
 }

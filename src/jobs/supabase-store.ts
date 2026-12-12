@@ -74,5 +74,18 @@ export function createSupabaseJobStore(): JobStore {
         .eq("id", id);
       if (error) throw new Error(error.message);
     },
+
+    async reschedule(id, message, runAt) {
+      const { error } = await getSupabaseAdmin()
+        .from("scheduled_jobs")
+        .update({
+          status: "pending",
+          run_at: runAt,
+          last_error: message.slice(0, 1000),
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", id);
+      if (error) throw new Error(error.message);
+    },
   };
 }

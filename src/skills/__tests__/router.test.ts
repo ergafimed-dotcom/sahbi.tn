@@ -1,0 +1,67 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  MAX_ROUTED_SKILLS,
+  renderSkills,
+  selectSkills,
+  SKILL_CHAR_BUDGET,
+  skillBlockForText,
+} from "@/skills/router";
+
+describe("selectSkills", () => {
+  it("routes a bill question to the bills playbook", () => {
+    expect(selectSkills("خلّص فاتورة الضو متاع STEG")).toContain("bills");
+  });
+
+  it("routes budget wording to the money playbook", () => {
+    expect(selectSkills("نحب نعمل ميزانية للشهر هذا")).toContain("money");
+  });
+
+  it("routes passport/admin wording to admin", () => {
+    expect(selectSkills("بغيت نجدد جواز السفر")).toContain("admin");
+  });
+
+  it("routes CV wording to work-study", () => {
+    expect(selectSkills("اكتبلي CV بسيط")).toContain("work-study");
+  });
+
+  it("routes a suspicious link to trust-safety", () => {
+    expect(selectSkills("وصلني رابط مشبوه على واتساب")).toContain("trust-safety");
+  });
+
+  it("routes summarise/compare wording to task-craft", () => {
+    expect(selectSkills("لخّصلي هالملاحظات في جدول")).toContain("task-craft");
+  });
+
+  it("never routes more than the cap", () => {
+    const ids = selectSkills(
+      "فاتورة وميزانية وجواز سفر وCV ورابط مشبوه ولخّصلي كل شيء",
+    );
+    expect(ids.length).toBeLessThanOrEqual(MAX_ROUTED_SKILLS);
+  });
+
+  it("returns nothing for an empty message", () => {
+    expect(selectSkills("   ")).toEqual([]);
+  });
+});
+
+describe("renderSkills", () => {
+  it("always injects the dialect core", () => {
+    const block = renderSkills([]);
+    expect(block).toContain("الدارجة التونسية");
+    expect(block).toContain("ما ... ش");
+  });
+
+  it("adds the selected skill and ignores unknown ids", () => {
+    const block = renderSkills(["bills", "does-not-exist"]);
+    expect(block).toContain("الفواتير والخدمات");
+    expect(block).toContain("STEG");
+  });
+
+  it("stays inside the character budget", () => {
+    const block = skillBlockForText(
+      "فاتورة ميزانية جواز سفر CV رابط مشبوه نظّم خطة",
+    );
+    expect(block.length).toBeLessThanOrEqual(SKILL_CHAR_BUDGET + 8);
+  });
+});

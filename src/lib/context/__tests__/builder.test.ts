@@ -95,6 +95,14 @@ describe("buildTurnContext", () => {
     });
     expect(context.history).toHaveLength(2);
     expect(context.durable).not.toContain("اسم المستخدم");
+    // A failure is reported, not confused with "no data".
+    expect(context.degraded).toContain("التفضيلات");
+    expect(context.degraded).toContain("سجل الأفعال");
+  });
+
+  it("reports nothing degraded when every sub-query succeeds", async () => {
+    const context = await buildTurnContext({ store: store(), userId: "u1" });
+    expect(context.degraded).toEqual([]);
   });
 });
 
@@ -118,6 +126,20 @@ describe("formatDurableBlock", () => {
     expect(
       formatDurableBlock({ preferences: [], tasks: [], actions: [], approvals: [] }),
     ).toBe("");
+  });
+
+  it("shows preferences saved with a custom key, not only memo:", () => {
+    const block = formatDurableBlock({
+      preferences: [
+        { key: "langue", value: "français" },
+        { key: "profile:friendship_told", value: "2026-12-12T10:00:00.000Z" },
+      ],
+      tasks: [],
+      actions: [],
+      approvals: [],
+    });
+    expect(block).toContain("langue = français");
+    expect(block).not.toContain("friendship_told");
   });
 
   it("never injects more than five action lines", () => {

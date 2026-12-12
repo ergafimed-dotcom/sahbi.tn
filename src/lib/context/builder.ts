@@ -56,6 +56,12 @@ export interface TurnContext {
   durable: string;
   /** The ledger rows themselves, for callers that need them. */
   actions: ActionLog[];
+  /**
+   * Sub-queries that failed this turn. A failure is NOT "no data": the
+   * prompt tells the model not to deny a memory or an action just because a
+   * transient query failed.
+   */
+  degraded: string[];
 }
 
 function shortDate(value: string | null): string {
@@ -78,9 +84,28 @@ export function formatDurableBlock(input: {
 
   const memos = input.preferences
     .filter((pref) => pref.key.startsWith("memo:"))
-    .map((pref) => pref.value);
+    .slice(0, 8)
+    .map((pref) => pref.value.slice(0, 200));
   if (memos.length > 0) {
     parts.push(`ما تتفكر من المستخدم: ${memos.join(" | ")}`);
+  }
+
+  // Preferences saved by tools with their own key (e.g. `langue`,
+  // `ville`) used to be invisible: only `memo:*` was read. Internal
+  // `profile:*` flags (friendship_told...) stay hidden.
+  const extraPreferences = input.preferences
+    .filter(
+      (pref) =>
+        !pref.key.startsWith("memo:") &&
+        !pref.key.startsWith("profile:") &&
+        pref.value.trim().length > 0,
+    )
+    .slice(0, 8)
+    .map((pref) => `${pref.key.slice(0, 40)} = ${pref.value.slice(0, 160)}`);
+  if (extraPreferences.length > 0) {
+    parts.push(
+      `تفضيلات محفوظة (استعملها عند الحاجة، بلا ما تكرّرها في كل رد): ${extraPreferences.join(" | ")}`,
+    );
   }
 
   if (input.tasks.length > 0) {
@@ -127,12 +152,24 @@ export async function buildTurnContext(input: {
   const messageLimit = Math.max(2, Math.min(30, input.messageLimit ?? CONTEXT_MESSAGE_LIMIT));
   const actionLimit = Math.max(1, Math.min(CONTEXT_ACTION_LIMIT, input.actionLimit ?? CONTEXT_ACTION_LIMIT));
 
+  // A failure is recorded, not silently turned into "no data": the prompt
+  // uses `degraded` to avoid denying a real memory/action on a blip.
+  const degraded: string[] = [];
+  const load = async <T>(label: string, task: Promise<T>, fallback: T): Promise<T> => {
+    try {
+      return await task;
+    } catch {
+      degraded.push(label);
+      return fallback;
+    }
+  };
+
   const [messages, preferences, tasks, actions, approvals] = await Promise.all([
-    input.store.recentMessages(input.userId, messageLimit).catch(() => []),
-    input.store.preferences(input.userId).catch(() => []),
-    input.store.openTasks(input.userId).catch(() => []),
-    input.store.recentActions(input.userId, actionLimit).catch(() => []),
-    input.store.pendingApprovals(input.userId).catch(() => []),
+    load("الرسائل الأخيرة", input.store.recentMessages(input.userId, messageLimit), [] as ContextMessage[]),
+    load("التفضيلات", input.store.preferences(input.userId), [] as ContextPreference[]),
+    load("المهام المفتوحة", input.store.openTasks(input.userId), [] as ContextTask[]),
+    load("سجل الأفعال", input.store.recentActions(input.userId, actionLimit), [] as ActionLog[]),
+    load("الموافقات المعلّقة", input.store.pendingApprovals(input.userId), [] as ContextApproval[]),
   ]);
 
   const filtered = input.excludeWaMessageId
@@ -152,5 +189,6 @@ export async function buildTurnContext(input: {
     history,
     durable: formatDurableBlock({ name, preferences, tasks, actions, approvals }),
     actions,
+    degraded,
   };
 }
