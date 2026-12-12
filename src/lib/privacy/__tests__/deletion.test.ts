@@ -168,9 +168,9 @@ describe("confirmAccountDeletion", () => {
   it("revokes external accounts before erasing, and retries on failure", async () => {
     const base = await mkdtemp(join(tmpdir(), "sahbi-purge-"));
     dirs.push(base);
-    await mkdir(join(base, "data", "discuss"), { recursive: true });
-    const discuss = join(base, "data", "discuss", "21620000000.md");
-    await writeFile(discuss, "hi");
+    await mkdir(join(base, "data", "pending-reminders"), { recursive: true });
+    const pendingFile = join(base, "data", "pending-reminders", "21620000000.json");
+    await writeFile(pendingFile, "{}");
 
     const rows = [
       {
@@ -188,7 +188,7 @@ describe("confirmAccountDeletion", () => {
     const result = await purgeDueDeletions({
       admin: ok.client,
       now,
-      discussBaseDir: base,
+      localBaseDir: base,
       removeExternalAccounts: async () => ({ deleted: 1, failed: 0 }),
     });
     expect(result.purged).toBe(1);
@@ -198,19 +198,19 @@ describe("confirmAccountDeletion", () => {
         args: { p_user_id: "u1", p_account_id: "a1", p_phone: "+21620000000" },
       },
     ]);
-    await expect(access(discuss)).rejects.toThrow();
+    await expect(access(pendingFile)).rejects.toThrow();
 
-    await writeFile(discuss, "hi");
+    await writeFile(pendingFile, "{}");
     const failing = purgeAdmin(rows);
     const failedResult = await purgeDueDeletions({
       admin: failing.client,
       now,
-      discussBaseDir: base,
+      localBaseDir: base,
       removeExternalAccounts: async () => ({ deleted: 0, failed: 1 }),
     });
     expect(failedResult.failed).toBe(1);
     expect(failing.rpcCalls).toHaveLength(0);
-    await expect(access(discuss)).resolves.toBeUndefined();
+    await expect(access(pendingFile)).resolves.toBeUndefined();
   });
 
   it("says none when there is no pending request", async () => {

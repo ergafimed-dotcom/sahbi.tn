@@ -8,7 +8,10 @@ import { z } from "zod";
 import { SERVER_ENV } from "@/lib/contracts/env";
 import { AppError } from "@/lib/contracts/errors";
 import type {
+  ContentTurnInput,
+  ContentTurnResult,
   GeminiContent,
+  GeminiFunctionCall,
   GeminiGenerateContentRequest,
   GeminiModelId,
   GeminiTurn,
@@ -22,6 +25,13 @@ const geminiPartSchema = z.object({
   inlineData: z
     .object({ mimeType: z.string().optional(), data: z.string().optional() })
     .optional(),
+  functionCall: z
+    .object({ name: z.string(), args: z.record(z.string(), z.unknown()).optional() })
+    .optional(),
+  functionResponse: z
+    .object({ name: z.string(), response: z.record(z.string(), z.unknown()).optional() })
+    .optional(),
+  thoughtSignature: z.string().optional(),
 });
 
 const geminiContentSchema = z.object({
@@ -62,7 +72,7 @@ type GeminiResponse = z.infer<typeof geminiResponseSchema>;
  * turns, empty turns and merges consecutive same-role turns so the API always
  * receives an alternating conversation that ends with the user message.
  */
-function buildContents(history: GeminiTurn[], userMessage: string): GeminiContent[] {
+export function buildContents(history: GeminiTurn[], userMessage: string): GeminiContent[] {
   const trimmedMessage = userMessage.trim();
   if (trimmedMessage.length === 0) {
     throw new AppError("LLM_ERROR", "Cannot generate a reply for an empty message.");
@@ -141,9 +151,12 @@ async function requestGemini(input: {
     });
 
     if (!response.ok) {
+      // The API's own message is what makes a 400 fixable: keep a bounded
+      // copy in the error context (never the key, only the payload shape).
+      const detail = (await response.text().catch(() => "")).slice(0, 600);
       throw new AppError("LLM_ERROR", `Gemini request failed with HTTP ${response.status}.`, {
         retryable: response.status === 429 || response.status >= 500,
-        context: { status: response.status, model: input.model },
+        context: { status: response.status, model: input.model, detail },
       });
     }
 
@@ -258,6 +271,74 @@ export async function analyzeDocument(input: {
     throw new AppError("LLM_ERROR", "Gemini returned an empty document analysis.");
   }
   return text;
+}
+
+/**
+ * One raw turn with optional native function calling.
+ *
+ * Unlike `generateReply`, an empty text is NOT an error when the model asked
+ * for tools: the brain then executes them and sends the results back.
+ */
+export async function generateContentTurn(input: ContentTurnInput): Promise<ContentTurnResult> {
+  const body: GeminiGenerateContentRequest = {
+    systemInstruction: { parts: [{ text: input.systemPrompt }] },
+    contents: input.contents,
+    ...(input.tools && input.tools.length > 0
+      ? { tools: [{ functionDeclarations: input.tools }] }
+      : {}),
+    generationConfig: {
+      temperature: input.temperature ?? 0.6,
+      maxOutputTokens: input.maxOutputTokens ?? 4096,
+    },
+  };
+
+  const { data, latencyMs } = await requestGemini({
+    model: input.model,
+    body,
+    timeoutMs: input.timeoutMs,
+  });
+
+  const candidate = data.candidates?.[0];
+  const functionCalls: GeminiFunctionCall[] = (candidate?.content?.parts ?? [])
+    .filter((part) => Boolean(part.functionCall?.name))
+    .map((part) => ({
+      name: part.functionCall!.name,
+      args: part.functionCall!.args ?? {},
+      // Gemini 3 requires this opaque token when the call is echoed back.
+      ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
+    }));
+
+  // A truncated TEXT answer is unusable, but a truncated tool request is not:
+  // the call parts are already complete.
+  if (candidate?.finishReason === "MAX_TOKENS" && functionCalls.length === 0) {
+    throw new AppError("LLM_ERROR", "Gemini output was truncated (MAX_TOKENS).", {
+      retryable: true,
+      context: { model: input.model },
+    });
+  }
+
+  const blockReason = data.promptFeedback?.blockReason;
+  if (blockReason) {
+    throw new AppError("LLM_ERROR", "Gemini blocked the prompt.", {
+      context: { blockReason, model: input.model },
+    });
+  }
+
+  const text = joinedText(data);
+  if (text.length === 0 && functionCalls.length === 0) {
+    throw new AppError("LLM_ERROR", "Gemini returned an empty turn.", {
+      context: { model: input.model, finishReason: candidate?.finishReason },
+    });
+  }
+
+  return {
+    text,
+    functionCalls,
+    model: input.model,
+    latencyMs,
+    finishReason: candidate?.finishReason,
+    usage: mapUsage(data),
+  };
 }
 
 /** Transcribes a short audio clip with Gemini's multimodal input. */

@@ -38,13 +38,16 @@ import {
   savePendingIntegration,
 } from "@/lib/composio/pending";
 import { getAccountStore } from "@/lib/accounts";
-import { createSupabaseMemoryService } from "@/memory";
+import { createSupabaseApprovalService, createSupabaseMemoryService } from "@/memory";
 import { CONTEXT_MESSAGE_LIMIT, buildTurnContext } from "@/lib/context/builder";
 import {
   createSupabaseContextStore,
   eraseMessagesMentioning,
 } from "@/lib/context/supabase-store";
 import { ACTION_KINDS, recordAction } from "@/lib/actions/ledger";
+import { callTool } from "@/mcp/tools";
+import { runBrainTurn } from "@/brain";
+import { brainToolDeclarations, executeBrainTool } from "@/brain/tools";
 import { agentSharedDir, parseFileReferences, resolveAgentFiles } from "@/whatsapp/agent-files";
 import {
   clearPendingReminder,
@@ -282,7 +285,6 @@ export async function POST(request: Request): Promise<Response> {
         return `✅ Accepté ! Ton compte Sahbi est lié à ton code d'invit. Ton code à toi : ${myCode}. Ab3athouli message bech nabdaou 😎`;
       },
     },
-    resetAgentContext: () => agent.clearContext(),
     quotedText: async (messageId) => {
       const admin = getSupabaseAdmin();
       const { data } = await admin
@@ -295,12 +297,44 @@ export async function POST(request: Request): Promise<Response> {
     recordMessage: async ({ phone, waMessageId, role, content }) => {
       const memory = createSupabaseMemoryService();
       const user = await memory.accounts.getOrCreateByPhone(phone);
-      await getSupabaseAdmin()
+      const admin = getSupabaseAdmin();
+      await admin
         .from("messages")
         .upsert(
           { user_id: user.id, wa_message_id: waMessageId, role, content, model: "sahbi-webhook" },
           { onConflict: "wa_message_id", ignoreDuplicates: true },
         );
+      // Retention: keep the newest 30 active messages per user (the brain
+      // reads 12, the rest is durable context and audit). Best-effort.
+      try {
+        const { data: stale } = await admin
+          .from("messages")
+          .select("id")
+          .eq("user_id", user.id)
+          .order("created_at", { ascending: false })
+          .range(30, 529);
+        const ids = (stale ?? []).map((row) => row.id as string);
+        if (ids.length > 0) await admin.from("messages").delete().in("id", ids);
+      } catch {
+        // Never block the reply on retention.
+      }
+    },
+    newerInbound: async ({ messageId }) => {
+      const admin = getSupabaseAdmin();
+      const { data: current } = await admin
+        .from("messages")
+        .select("user_id,created_at")
+        .eq("wa_message_id", messageId)
+        .maybeSingle();
+      if (!current) return false;
+      const { data: newer } = await admin
+        .from("messages")
+        .select("id")
+        .eq("user_id", current.user_id)
+        .eq("role", "user")
+        .gt("created_at", current.created_at)
+        .limit(1);
+      return (newer?.length ?? 0) > 0;
     },
     userContext: async (phone) => {
       const admin = getSupabaseAdmin();
@@ -383,7 +417,7 @@ export async function POST(request: Request): Promise<Response> {
         return { kind: "text", text: reply };
       }
     },
-    fastReply: async ({ phone, text, quotedText }) => {
+    brainReply: async ({ phone, text, quotedText }) => {
       const admin = getSupabaseAdmin();
 
       // The database is the only memory: the inbound message was recorded by
@@ -1081,6 +1115,46 @@ export async function POST(request: Request): Promise<Response> {
           }
         }
       }
+      // Approved brain action (created by the brain's sensitive-tool guard):
+      // execute it ONLY after this explicit confirmation, and log the real
+      // outcome in the ledger so the next turn can read it back.
+      if (emailConfirmation) {
+        const memory = createSupabaseMemoryService();
+        const user = await memory.accounts.getOrCreateByPhone(phone);
+        const approvals = createSupabaseApprovalService();
+        const pending = await approvals.findPending(user.id).catch(() => null);
+        const payload = (pending?.action_payload ?? null) as
+          | { tool?: string; toolSlug?: string; arguments?: Record<string, unknown> }
+          | null;
+        if (pending && payload?.tool === "sahbi_app_execute" && payload.toolSlug) {
+          await approvals.resolve(user.id, pending.approval_id, "approved").catch(() => null);
+          const result = await callTool("sahbi_app_execute", {
+            phone,
+            toolSlug: payload.toolSlug,
+            arguments: payload.arguments ?? {},
+            confirm: true,
+          });
+          const text = result.content.map((part) => part.text).join("\n");
+          const failed = Boolean(result.isError);
+          await recordAction({
+            userId: user.id,
+            kind: ACTION_KINDS.appExecute,
+            status: failed ? "failed" : "completed",
+            summary: `نفّذت ${payload.toolSlug} بعد تأكيدك`,
+            tool: payload.toolSlug,
+            payload: payload.arguments ?? {},
+            result: failed ? null : text.slice(0, 2000),
+            error: failed ? text.slice(0, 400) : null,
+            approvalId: pending.approval_id,
+          });
+          return finish(
+            failed
+              ? `❌ ما نجحتش: ${text.slice(0, 280)}`
+              : `✅ تنفّذت: ${text.slice(0, 800)}`,
+          );
+        }
+      }
+
       if (wantsEmail && emailAddress) {
         const memory = createSupabaseMemoryService();
         const user = await memory.accounts.getOrCreateByPhone(phone);
@@ -1259,6 +1333,14 @@ export async function POST(request: Request): Promise<Response> {
         "«تحب نعاونك في حاجة أخرى؟» ni ses variantes: si le sujet est fini, termine",
         "par une phrase courte et calme, ou rien du tout. Ne mets jamais la pression.",
         "Tu ne connais que cet utilisateur et l'historique fourni ci-dessous.",
+        "Tu as de VRAIS outils (mémoire, tâches, recherche web, pages, applications",
+        "connectées). Utilise-les au lieu de répondre de mémoire quand un fait, une",
+        "action ou une donnée du compte est nécessaire. Ne dis jamais que tu ne peux",
+        "pas faire quelque chose avant d'avoir essayé l'outil correspondant. Si un",
+        "outil échoue, dis la vraie erreur simplement, sans inventer de succès.",
+        "Une action sensible (envoi d'email, publication externe, paiement) revient",
+        "en attente de confirmation: dans ce cas demande un «أكد» explicite et",
+        "n'annonce jamais qu'elle est faite avant la confirmation.",
       ];
       if (memoryBlock) {
         promptParts.push("Mémoire durable de cet utilisateur :", memoryBlock);
@@ -1267,12 +1349,23 @@ export async function POST(request: Request): Promise<Response> {
       const userMessage = quotedText
         ? `[En réponse à : "${quotedText.slice(0, 500)}"]\n${text}`
         : text;
-      const result = await generateReply({
+      // ONE brain: native function calling + internal tools + the durable
+      // context assembled just above. No shared OpenBot chat, no context wipe,
+      // no second "fast" path that answers without memory.
+      const result = await runBrainTurn({
         model: GEMINI_MODELS.free,
         systemPrompt,
         history,
         userMessage,
-        timeoutMs: 20_000,
+        timeoutMs: 30_000,
+        tools: brainToolDeclarations(),
+        executeTool: (call) =>
+          executeBrainTool({
+            name: call.name,
+            args: call.args,
+            phone,
+            userId: user.id,
+          }),
       });
 
       // finish() may replace the answer with a published page link: return

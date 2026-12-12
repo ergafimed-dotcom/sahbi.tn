@@ -14,7 +14,6 @@ import { rm } from "node:fs/promises";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { pendingFileFor } from "@/lib/composio/pending";
-import { discussFileFor } from "@/whatsapp/discuss";
 import { pendingReminderFile } from "@/whatsapp/pending-reminders";
 
 export const DELETION_CODE_TTL_MS = 15 * 60_000;
@@ -35,9 +34,8 @@ export interface DeletionRow {
   execute_after: string | null;
 }
 
-/** Removes every local trace of one phone (not only the discussion file). */
+/** Removes every local trace of one phone (pending-state files only). */
 async function eraseLocalMemory(phone: string, baseDir = process.cwd()): Promise<void> {
-  await rm(discussFileFor(phone, baseDir), { force: true }).catch(() => {});
   await rm(pendingReminderFile(phone, baseDir), { force: true }).catch(() => {});
   await rm(pendingFileFor(phone, baseDir), { force: true }).catch(() => {});
 }
@@ -227,14 +225,14 @@ export async function eraseMessageHistory(input: {
   admin: SupabaseClient;
   userId: string;
   phone: string;
-  discussBaseDir?: string;
+  localBaseDir?: string;
 }): Promise<Record<string, number>> {
   const { data, error } = await input.admin.rpc("delete_message_history", {
     p_user_id: input.userId,
     p_phone: input.phone,
   });
   if (error) throw new Error(error.message);
-  await eraseLocalMemory(input.phone, input.discussBaseDir ?? process.cwd());
+  await eraseLocalMemory(input.phone, input.localBaseDir ?? process.cwd());
   return (data as Record<string, number> | null) ?? {};
 }
 
@@ -245,7 +243,7 @@ export async function eraseMessageHistory(input: {
 export async function purgeDueDeletions(input: {
   admin: SupabaseClient;
   now?: number;
-  discussBaseDir?: string;
+  localBaseDir?: string;
   /** Injectable for tests; defaults to revoking Composio accounts. */
   removeExternalAccounts?: (
     userId: string,
@@ -336,7 +334,7 @@ export async function purgeDueDeletions(input: {
       failed++;
       continue;
     }
-    await eraseLocalMemory(row.phone, input.discussBaseDir ?? process.cwd());
+    await eraseLocalMemory(row.phone, input.localBaseDir ?? process.cwd());
     purged++;
   }
   return { purged, failed };

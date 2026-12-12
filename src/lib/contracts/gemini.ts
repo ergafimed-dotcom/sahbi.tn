@@ -49,6 +49,22 @@ export interface GeminiPart {
   text?: string;
   /** Inline audio/image/document for multimodal requests. */
   inlineData?: { mimeType: string; data: string };
+  /** Native tool calling: the model asks the server to run one tool. */
+  functionCall?: { name: string; args?: Record<string, unknown> };
+  /** Native tool calling: the server returns the tool's real result. */
+  functionResponse?: { name: string; response: Record<string, unknown> };
+  /** Opaque signature Gemini 3 attaches to functionCall parts. */
+  thoughtSignature?: string;
+}
+
+/**
+ * One tool the model may call. `parameters` is a JSON-Schema object; the
+ * phone / user id is NEVER part of it: identity is injected server-side.
+ */
+export interface GeminiFunctionDeclaration {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
 }
 
 export interface GeminiContent {
@@ -59,6 +75,7 @@ export interface GeminiContent {
 export interface GeminiGenerateContentRequest {
   systemInstruction?: { parts: GeminiPart[] };
   contents: GeminiContent[];
+  tools?: Array<{ functionDeclarations: GeminiFunctionDeclaration[] }>;
   generationConfig?: {
     temperature?: number;
     maxOutputTokens?: number;
@@ -78,4 +95,44 @@ export interface GeminiGenerateContentResponse {
     totalTokenCount?: number;
   };
   error?: { code?: number; message?: string; status?: string };
+}
+
+/** One tool call the model requested, with its already-parsed arguments. */
+export interface GeminiFunctionCall {
+  name: string;
+  args: Record<string, unknown>;
+  /**
+   * Opaque token Gemini 3 requires when the call is echoed back with its
+   * result. Dropping it makes the next request fail with HTTP 400.
+   */
+  thoughtSignature?: string;
+}
+
+/**
+ * One raw `generateContent` turn: the caller owns the conversation contents,
+ * which is what makes native function calling possible (the model turn with
+ * its functionCall parts must be sent back with the functionResponse parts).
+ */
+export interface ContentTurnInput {
+  model: GeminiModelId;
+  systemPrompt: string;
+  contents: GeminiContent[];
+  tools?: GeminiFunctionDeclaration[];
+  timeoutMs: number;
+  maxOutputTokens?: number;
+  temperature?: number;
+}
+
+export interface ContentTurnResult {
+  /** Joined text parts; "" when the model only asked for tools. */
+  text: string;
+  functionCalls: GeminiFunctionCall[];
+  model: GeminiModelId;
+  latencyMs: number;
+  finishReason?: string;
+  usage?: {
+    promptTokens?: number;
+    outputTokens?: number;
+    totalTokens?: number;
+  };
 }

@@ -21,26 +21,46 @@ Sahbi is a Tunisian AI assistant on WhatsApp. The product is split in two:
 ## Architecture
 
 ```
-WhatsApp (public) -> Meta Cloud API -> /api/whatsapp/webhook -> OpenBot agent
-WhatsApp (owner)  -> OpenBot linked device -------------------> OpenBot agent
-                                                                  |  MCP tools
-                                                                  v
-                              Next.js /api/mcp  ->  src/mcp  ->  Supabase
-                                          ^
-                                          |  browser
-                    Website (/compte, /docs, ...) -> /api/account, /api/session
+WhatsApp (public) -> Meta Cloud API -> /api/whatsapp/webhook
+                                          |  dedupe (wa_message_id) + 1.5s debounce
+                                          |  read receipt + typing
+                                          v
+                              src/brain  (single Gemini brain)
+                                 |  native function calling
+                                 |  context: messages + ledger + approvals
+                                 v
+                     src/mcp/handlers -> Supabase  (+ Composio per user)
+                                 |
+                                 v
+                     action_logs  (every real action, read back next turn)
+
+WhatsApp (owner)  -> OpenBot linked device -> OpenBot agent (separate, optional)
+Background        -> scheduled_jobs -> GET /api/jobs/run (cron tick)
 ```
 
-The public Meta gateway forwards inbound text to the OpenBot agent and sends
-its answer back to the user. The owner's linked-device number stays available
-for WhatsApp chats inside OpenBot.
+The public Meta gateway answers through ONE brain: a single Gemini
+conversation per user with native function calling. Tools run in-process with
+the identity resolved server-side from the phone; the model never receives it.
+Short-term memory is the Supabase `messages` table (last 30 kept), durable
+memory is preferences/commitments/people, and every executed action is written
+to `action_logs` and injected into the next turn. Sensitive external actions
+are parked in `action_approvals` until the user confirms explicitly. There is
+no local `data/discuss` file and no shared-agent context wipe on this path.
 
-- `src/mcp/` - stateless JSON-RPC MCP server with nine tools:
+- `src/brain/` - the unified brain loop (`runBrainTurn`) and its internal tool
+  registry (`executeBrainTool`, sensitive-tool approvals, action ledger).
+- `src/lib/context/` - the context builder (messages, preferences, tasks,
+  actions, approvals) and its Supabase store.
+- `src/lib/actions/ledger.ts` - deterministic `action_logs` writer/reader.
+- `src/mcp/` - stateless JSON-RPC MCP server with eighteen tools:
   `sahbi_get_user_context`, `sahbi_link_account`, `sahbi_log_and_bill`,
   `sahbi_memory_save`, `sahbi_memory_search`, `sahbi_task_create`,
-  `sahbi_task_list`, `sahbi_task_complete`, `sahbi_task_snooze`.
-- `src/jobs/` - durable reminder jobs, executed by the protected
-  `GET /api/jobs/run` tick.
+  `sahbi_task_list`, `sahbi_task_complete`, `sahbi_task_snooze`,
+  `sahbi_app_connect`, `sahbi_app_list_tools`, `sahbi_app_execute`,
+  `sahbi_web_search`, `sahbi_web_extract`, `sahbi_app_status`,
+  `sahbi_page_publish`, `sahbi_dashboard_link`, `sahbi_read_image`.
+- `src/jobs/` - durable reminder jobs, background tasks and the message
+  retention sweep, executed by the protected `GET /api/jobs/run` tick.
 - `src/memory/` - Supabase repositories for conversations, people,
   commitments, preferences and approvals.
 - `src/lib/supabase/` - service-role client and the account/credit RPCs.

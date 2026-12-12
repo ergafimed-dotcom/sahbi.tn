@@ -341,8 +341,8 @@ describe("Meta webhook core", () => {
     expect(agentCalls[0]?.text).toContain("transcription d'un message vocal");
   });
 
-  it("hands the voice transcript to the fast path like typed text", async () => {
-    const fastReply = vi.fn(async () => "✅ باهي، باش نفكرك");
+  it("hands the voice transcript to the brain like typed text", async () => {
+    const brainReply = vi.fn(async () => "✅ باهي، باش نفكرك");
     const { deps, agentCalls, sent } = createDeps({
       identity: { isLinked: async () => true },
       media: {
@@ -353,12 +353,12 @@ describe("Meta webhook core", () => {
           return "فكرني بعد 5 دقائق";
         },
       },
-      fastReply,
+      brainReply,
     });
 
     await handleMetaWebhook(signedRequest(audioPayload("wamid.v4")), deps);
 
-    expect(fastReply).toHaveBeenCalledWith({
+    expect(brainReply).toHaveBeenCalledWith({
       phone: "+21628287799",
       text: "[تفريغ صوتي] فكرني بعد 5 دقائق",
       quotedText: null,
@@ -508,11 +508,10 @@ describe("Meta webhook core", () => {
     expect(sent[0]?.text).toContain("Semahni Sahbi, ma najamch njawb taw");
   });
 
-  it("resets the agent context and includes the quoted text before forwarding", async () => {
-    const resetAgentContext = vi.fn(async () => {});
+  it("includes the quoted text before forwarding", async () => {
     const quotedText = vi.fn(async () => "Samahni, Sahbi ma yejawbech tawwa chweya.");
     const recordMessage = vi.fn(async () => {});
-    const { deps, agentCalls } = createDeps({ resetAgentContext, quotedText, recordMessage });
+    const { deps, agentCalls } = createDeps({ quotedText, recordMessage });
 
     const quotedPayload = JSON.stringify({
       entry: [
@@ -538,34 +537,84 @@ describe("Meta webhook core", () => {
     });
     const response = await handleMetaWebhook(signedRequest(quotedPayload), deps);
     expect(response.status).toBe(200);
-    expect(resetAgentContext).toHaveBeenCalledTimes(1);
     expect(quotedText).toHaveBeenCalledWith("wamid.orig");
     expect(agentCalls[0]?.text).toContain("Samahni, Sahbi ma yejawbech tawwa chweya.");
     expect(agentCalls[0]?.text).toContain("هذا شنو");
     expect(recordMessage).toHaveBeenCalled();
   });
 
-  it("does not forward anything when the context reset fails", async () => {
-    const resetAgentContext = vi.fn(async () => {
-      throw new Error("clear failed");
+  it("answers honestly when the brain fails instead of switching to the agent", async () => {
+    const brainReply = vi.fn(async () => {
+      throw new Error("model down");
     });
-    const { deps, agentCalls, sent, finished } = createDeps({ resetAgentContext });
+    const { deps, agentCalls, sent, finished } = createDeps({ brainReply });
 
     const response = await handleMetaWebhook(signedRequest(payload("wamid.4", "Ahla")), deps);
     expect(response.status).toBe(200);
     expect(agentCalls).toHaveLength(0);
     expect(sent).toHaveLength(1);
-    expect(sent[0]?.text).toContain("Semahni Sahbi");
+    expect(sent[0]?.text).toContain("Samahni");
     expect(finished).toEqual([{ id: "wa:wamid.4", status: "failed" }]);
   });
 
-  it("replies through the fast path without calling the shared agent", async () => {
-    const fastReply = vi.fn(async () => "Ahla bik !");
-    const { deps, agentCalls, sent, finished } = createDeps({ fastReply });
+  it("merges a message burst: the older turn is skipped when a newer one exists", async () => {
+    const brainReply = vi.fn(async () => "ما لازمش يخدم");
+    const newerInbound = vi.fn(async () => true);
+    const { deps, sent, finished, agentCalls } = createDeps({
+      brainReply,
+      newerInbound,
+      timers: {
+        setInterval: () => 1,
+        clearInterval() {},
+        setTimeout: (callback) => {
+          callback();
+          return 1;
+        },
+        clearTimeout() {},
+      },
+    });
+
+    await handleMetaWebhook(signedRequest(payload("wamid.burst.1", "واحد")), deps);
+
+    expect(newerInbound).toHaveBeenCalledWith({
+      phone: "+21628287799",
+      messageId: "wamid.burst.1",
+    });
+    expect(brainReply).not.toHaveBeenCalled();
+    expect(agentCalls).toHaveLength(0);
+    expect(sent).toHaveLength(0);
+    expect(finished).toEqual([{ id: "wa:wamid.burst.1", status: "done" }]);
+  });
+
+  it("answers through the brain when no newer message arrived during the debounce", async () => {
+    const brainReply = vi.fn(async () => "أهلا بيك");
+    const { deps, sent } = createDeps({
+      brainReply,
+      newerInbound: async () => false,
+      timers: {
+        setInterval: () => 1,
+        clearInterval() {},
+        setTimeout: (callback) => {
+          callback();
+          return 1;
+        },
+        clearTimeout() {},
+      },
+    });
+
+    await handleMetaWebhook(signedRequest(payload("wamid.burst.2", "أهلا")), deps);
+
+    expect(brainReply).toHaveBeenCalledTimes(1);
+    expect(sent).toEqual([{ to: "+21628287799", text: "أهلا بيك" }]);
+  });
+
+  it("replies through the brain without calling the shared agent", async () => {
+    const brainReply = vi.fn(async () => "Ahla bik !");
+    const { deps, agentCalls, sent, finished } = createDeps({ brainReply });
 
     const response = await handleMetaWebhook(signedRequest(payload("wamid.5", "salem")), deps);
     expect(response.status).toBe(200);
-    expect(fastReply).toHaveBeenCalledWith({
+    expect(brainReply).toHaveBeenCalledWith({
       phone: "+21628287799",
       text: "salem",
       quotedText: null,
@@ -575,9 +624,9 @@ describe("Meta webhook core", () => {
     expect(finished).toEqual([{ id: "wa:wamid.5", status: "done" }]);
   });
 
-  it("falls back to the agent when the fast path returns nothing", async () => {
-    const fastReply = vi.fn(async () => null);
-    const { deps, agentCalls } = createDeps({ fastReply });
+  it("falls back to the agent when the brain returns nothing", async () => {
+    const brainReply = vi.fn(async () => null);
+    const { deps, agentCalls } = createDeps({ brainReply });
 
     await handleMetaWebhook(signedRequest(payload("wamid.6", "salem")), deps);
     expect(agentCalls).toHaveLength(1);

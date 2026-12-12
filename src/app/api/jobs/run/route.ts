@@ -6,7 +6,14 @@
 
 import { createHash, timingSafeEqual } from "node:crypto";
 
-import { createReminderExecutor, createSupabaseJobStore, runDueJobs } from "@/jobs";
+import {
+  createBackgroundExecutor,
+  createReminderExecutor,
+  createSupabaseJobStore,
+  runDueJobs,
+  trimMessagesPerUser,
+  type DueJob,
+} from "@/jobs";
 import { SERVER_ENV } from "@/lib/contracts/env";
 import { getServerEnv } from "@/lib/env/server";
 import { logger } from "@/lib/logger";
@@ -63,31 +70,59 @@ export async function GET(request: Request): Promise<Response> {
   }
 
   const supabase = getSupabaseAdmin();
+  const reminderExecutor = createReminderExecutor({
+    async getCommitment(id) {
+      const { data, error } = await supabase
+        .from("commitments")
+        .select("id, user_id, title, status")
+        .eq("id", id)
+        .maybeSingle();
+      if (error) throw new Error(error.message);
+      return data as { id: string; user_id: string; title: string; status: string } | null;
+    },
+    async getUserPhone(userId) {
+      const { data, error } = await supabase
+        .from("users")
+        .select("phone")
+        .eq("id", userId)
+        .maybeSingle();
+      if (error) throw new Error(error.message);
+      return data?.phone ?? null;
+    },
+    async send({ to, text }) {
+      await sendMetaText({ to, text }, { accessToken, phoneNumberId, apiVersion });
+    },
+  });
+
+  const backgroundExecutor = createBackgroundExecutor({
+    async getUserPhone(userId) {
+      const { data, error } = await supabase
+        .from("users")
+        .select("phone")
+        .eq("id", userId)
+        .maybeSingle();
+      if (error) throw new Error(error.message);
+      return data?.phone ?? null;
+    },
+    async send({ to, text }) {
+      await sendMetaText({ to, text }, { accessToken, phoneNumberId, apiVersion });
+    },
+    async trimMessages(keep) {
+      const result = await trimMessagesPerUser({ keep });
+      return result.removed;
+    },
+  });
+
   const summary = await runDueJobs({
     store: createSupabaseJobStore(),
-    executor: createReminderExecutor({
-      async getCommitment(id) {
-        const { data, error } = await supabase
-          .from("commitments")
-          .select("id, user_id, title, status")
-          .eq("id", id)
-          .maybeSingle();
-        if (error) throw new Error(error.message);
-        return data as { id: string; user_id: string; title: string; status: string } | null;
+    executor: {
+      async execute(job: DueJob) {
+        if (job.kind === "commitment_reminder") {
+          return reminderExecutor.execute(job);
+        }
+        return backgroundExecutor.execute(job);
       },
-      async getUserPhone(userId) {
-        const { data, error } = await supabase
-          .from("users")
-          .select("phone")
-          .eq("id", userId)
-          .maybeSingle();
-        if (error) throw new Error(error.message);
-        return data?.phone ?? null;
-      },
-      async send({ to, text }) {
-        await sendMetaText({ to, text }, { accessToken, phoneNumberId, apiVersion });
-      },
-    }),
+    },
     limit: 20,
   });
 

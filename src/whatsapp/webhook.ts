@@ -1,9 +1,10 @@
 /**
  * Public Meta WhatsApp webhook core: verification, signature check,
- * idempotent intake and forwarding to an OpenBot agent.
+ * idempotent intake, dedupe/debounce, read receipt + typing, then the single
+ * brain (`brainReply`) and delivery.
  *
- * The channel layer only does channel work: no LLM call, no account logic.
- * OpenBot's agent calls the Sahbi MCP tools for that.
+ * The channel layer only does channel work: no LLM prompt, no account logic.
+ * The brain dispatches the Sahbi tools in-process.
  */
 
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -63,18 +64,6 @@ export interface InviteResolver {
   resolve(input: { phone: string; code: string }): Promise<string>;
 }
 
-/**
- * Serializes agent turns in this process: context clear + send must be one
- * critical section, otherwise two senders can interleave and one message
- * can land in the other's context.
- */
-let agentTurnQueue: Promise<unknown> = Promise.resolve();
-function withAgentLock<T>(work: () => Promise<T>): Promise<T> {
-  const run = agentTurnQueue.then(work, work);
-  agentTurnQueue = run.catch(() => undefined);
-  return run;
-}
-
 export interface ReplySender {
   send(input: { to: string; text: string }): Promise<void>;
   /** Sends a generated image (uploaded media id or raw bytes handled by the caller). */
@@ -115,6 +104,8 @@ export interface WebhookTimers {
 export const TYPING_RENEW_MS = 20_000;
 /** After this delay the user gets a short "this may take a while" note. */
 export const ACK_DELAY_MS = 8_000;
+/** Consecutive messages within this window are merged into one answer. */
+export const MESSAGE_DEBOUNCE_MS = 1_500;
 import { pickWorkingAck, WORKING_ACK_PHRASES } from "./working-ack";
 import { stripClosingPressure } from "./closing-pressure";
 
@@ -144,13 +135,6 @@ export interface WebhookDeps {
   sender: ReplySender;
   identity?: IdentityLookup;
   invites?: InviteResolver;
-  /**
-   * Wipes the shared agent chat before forwarding. Privacy isolation:
-   * the agent brain is a single conversation, so without this reset one
-   * sender's messages would sit in another sender's context window.
-   * When the reset itself fails the message must not be forwarded.
-   */
-  resetAgentContext?: () => Promise<void>;
   /** Resolves a quoted message id (user reply feature) to its text. */
   quotedText?(messageId: string): Promise<string | null>;
   /** Best-effort per-user conversation log (inbound side). */
@@ -160,6 +144,12 @@ export interface WebhookDeps {
     role: "user" | "assistant";
     content: string;
   }): Promise<void>;
+  /**
+   * Debounce helper: true when a NEWER inbound message from the same phone
+   * already exists. The older message is then left to the newer turn, which
+   * reads both from the database (consecutive messages merged into one answer).
+   */
+  newerInbound?(input: { phone: string; messageId: string }): Promise<boolean>;
   /**
    * Recent conversation of THIS sender only, injected after the agent
    * context reset so continuity survives without any other sender's
@@ -195,11 +185,11 @@ export interface WebhookDeps {
     answer: string;
   }): Promise<void>;
   /**
-   * Fast direct reply path (per-user local memory + model call), tried
-   * before the shared OpenBot agent. Null/empty means "fall through to
-   * the agent"; a throw also falls through after logging.
+   * The single brain: unified context + native tool calling. Null/empty means
+   * "nothing to answer", a throw is answered honestly (never silently falls
+   * back to the shared OpenBot agent).
    */
-  fastReply?(input: {
+  brainReply?(input: {
     phone: string;
     text: string;
     quotedText: string | null;
@@ -534,6 +524,25 @@ export async function handleMetaWebhook(
         );
       }
 
+      // Debounce: people type in bursts ("واحد" then "اثنين" one second
+      // later). Wait a short window; if a newer message from this phone is
+      // already stored, the newer turn answers for both (its context reads
+      // this one from `messages`). No answer is lost, no double reply either.
+      if (deps.newerInbound) {
+        await new Promise<void>((resolve) => {
+          const handle = timers.setTimeout?.(() => resolve(), MESSAGE_DEBOUNCE_MS);
+          if (handle === undefined || handle === null) resolve();
+        });
+        const newer = await deps
+          .newerInbound({ phone, messageId: message.messageId })
+          .catch(() => false);
+        if (newer) {
+          logger.info("whatsapp.debounced", { message_id: message.messageId });
+          await deps.inbound.finish(eventId, "done");
+          return;
+        }
+      }
+
       const plainText =
         message.kind === "text"
           ? message.text
@@ -588,34 +597,46 @@ export async function handleMetaWebhook(
         }
       }
 
-      // Fast path: direct per-user reply (local discuss.md memory), no
-      // shared agent chat, no context wipe, no tool round-trips. Any
-      // failure here falls through to the agent path below. Voice notes
-      // enter it with their transcript, so reminders and short answers
-      // work the same for spoken and typed messages.
-      // Every kind that produced userText can use the fast path: files arrive
-      // as their analysed text, so they must not fall through to the agent.
-      if (deps.fastReply) {
+      // Legacy/degraded agent path (no brain wired): voice notes enter it with
+      // their transcript, so reminders and short answers work the same for
+      // spoken and typed messages.
+      // Main path: ONE brain (Supabase context + native tool calling, tools
+      // dispatched in-process with the server-side identity). A failure is
+      // answered honestly; it never silently falls back to the shared agent.
+      if (deps.brainReply) {
         try {
-          const fast = await deps.fastReply({
+          const reply = await deps.brainReply({
             phone,
             text: plainText,
             quotedText: quotedResolved,
           });
-          if (fast && fast.trim().length > 0) {
-            await deps.sender.send({ to: phone, text: stripClosingPressure(fast) });
+          if (reply && reply.trim().length > 0) {
+            await deps.sender.send({ to: phone, text: stripClosingPressure(reply) });
             await deps.inbound.finish(eventId, "done");
-            logger.info("whatsapp.fast_processed", { message_id: message.messageId });
+            logger.info("whatsapp.brain_processed", { message_id: message.messageId });
             return;
           }
         } catch (error) {
-          logger.warn("whatsapp.fast_failed", {
+          logger.error("whatsapp.brain_failed", {
             message_id: message.messageId,
             error: error instanceof Error ? error.message : String(error),
           });
+          await bestEffort(
+            () =>
+              deps.sender.send({
+                to: phone,
+                text: "Samahni, sarrmeli mochkel tawwa. A3awed eb3athli ba3d chweya 🙏",
+              }),
+            "whatsapp.brain_apology_failed",
+          );
+          await deps.inbound.finish(eventId, "failed");
+          return;
         }
       }
 
+      // Legacy/degraded mode only: deployments that wire no brain still use
+      // the OpenBot agent below. Production always provides brainReply, so
+      // the split this file used to have is gone from the real path.
       let contextBlock = "";
       if (deps.userContext) {
         const recent = await deps.userContext(phone).catch(() => null);
@@ -651,15 +672,12 @@ export async function handleMetaWebhook(
         let answer: string;
         const turnStartedAt = Date.now();
         try {
-          // Privacy isolation + one turn at a time: wipe the shared agent
-          // chat and send inside the same lock. A failed wipe still lands in
-          // the catch below (outage text, never another sender's context).
-          answer = await withAgentLock(async () => {
-            if (deps.resetAgentContext) await deps.resetAgentContext();
-            return deps.agent.sendToAgent({
-              text: agentText,
-              clientMessageId: eventId,
-            });
+          // The legacy fallback agent is only used when no brain is wired.
+          // Each message carries this sender's own recent context; there is
+          // no shared-chat reset in the main path anymore.
+          answer = await deps.agent.sendToAgent({
+            text: agentText,
+            clientMessageId: eventId,
           });
         } finally {
           if (ackTimer !== null) timers.clearTimeout?.(ackTimer);
