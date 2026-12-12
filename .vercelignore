@@ -1,0 +1,4 @@
+# Never upload local secrets or runtime data to Vercel.
+.env.local
+.env*.local
+data/

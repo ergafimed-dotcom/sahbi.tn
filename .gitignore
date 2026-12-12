@@ -29,3 +29,4 @@ backups/
 *.log
 
 data/pending-reminders/
+.vercel
