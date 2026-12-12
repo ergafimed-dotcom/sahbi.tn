@@ -24,11 +24,14 @@ export {
   type WebhookLogger,
 } from "./webhook";
 export { downloadMetaMedia, type MetaMediaDownload } from "./media";
+export { splitMessage } from "./text-split";
+export { CHUNK_PAUSE_MS, readBeforeTypingMs } from "./rhythm";
 export { createSupabaseInboundStore } from "./inbound-supabase";
 export { createSupabaseIdentityLookup } from "./identity-supabase";
 export {
   DEFAULT_REMINDER_TITLE,
   formatReminderTime,
+  missingClockHint,
   parseReminderRequest,
   type ReminderRequest,
 } from "./reminders";

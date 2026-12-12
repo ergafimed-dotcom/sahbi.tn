@@ -170,6 +170,38 @@ describe("Meta sending", () => {
     expect(String(first[0])).toBe("https://graph.facebook.com/v21.0/123/messages");
   });
 
+  it("splits at meaning and pauses between batches", async () => {
+    const fetchImpl = vi.fn(async () => new Response("{}", { status: 200 }));
+    const sleeps: number[] = [];
+    const text = "هذه جملة قصيرة. ".repeat(400);
+
+    await sendMetaText(
+      { to: "+21628287799", text, pauseMs: 350 },
+      {
+        accessToken: "t",
+        phoneNumberId: "123",
+        apiVersion: "v21.0",
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+        sleep: async (ms) => {
+          sleeps.push(ms);
+        },
+      },
+    );
+
+    const bodies = fetchImpl.mock.calls.map((call) => {
+      const init = (call as unknown[])[1] as RequestInit;
+      return (JSON.parse(String(init.body)) as { text: { body: string } }).text.body;
+    });
+    expect(bodies.length).toBeGreaterThan(1);
+    expect(bodies.join("")).toBe(text);
+    for (const body of bodies) {
+      expect(Array.from(body).length).toBeLessThanOrEqual(4096);
+      // Sentence-end cuts, never mid-word.
+      expect(body.endsWith(" ") || body.endsWith(".")).toBe(true);
+    }
+    expect(sleeps).toEqual(Array(bodies.length - 1).fill(350));
+  });
+
   it("uploads media bytes and returns the media id", async () => {
     const fetchImpl = vi.fn(
       async () => new Response(JSON.stringify({ id: "media-9" }), { status: 200 }),

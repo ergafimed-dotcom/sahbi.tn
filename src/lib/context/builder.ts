@@ -79,7 +79,9 @@ export function formatDurableBlock(input: {
   const parts: string[] = [];
 
   if (input.name) {
-    parts.push(`اسم المستخدم: ${input.name}. نادِه باسمه أحياناً بلطف، بلا إفراط.`);
+    parts.push(
+      `اسم المستخدم المعتمد: ${input.name}. نادِه باسمه أحياناً بلطف، بلا إفراط. إذا صحّح اسمه في رسالة، آخر اسم قاله هو الصحيح: اعتمده فوراً وما تعاودش الاسم القديم، واحفظه بـ sahbi_memory_save (kind=preference, key=profile:name).`,
+    );
   }
 
   const memos = input.preferences

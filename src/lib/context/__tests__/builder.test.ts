@@ -116,6 +116,7 @@ describe("formatDurableBlock", () => {
       approvals: [{ action_type: "send_message", preview_summary: "Email to test@example.com" }],
     });
     expect(block).toContain("أمين");
+    expect(block).toContain("اسم المستخدم المعتمد");
     expect(block).toContain("يحب القهوة");
     expect(block).toContain("خلّص الفاتورة");
     expect(block).toContain("أرسلت بريداً");

@@ -19,7 +19,7 @@ import { SERVER_ENV } from "@/lib/contracts/env";
 import { GEMINI_MODELS } from "@/lib/contracts/gemini";
 import { getServerEnv } from "@/lib/env/server";
 import { getSupabaseAdmin } from "@/lib/supabase/client";
-import { analyzeDocument, generateReply, transcribeAudio } from "@/lib/gemini/client";
+import { analyzeDocument, generateContentTurn, transcribeAudio } from "@/lib/gemini/client";
 import { generateImage } from "@/lib/images/client";
 import { connectAppToolkit, executeAppTool, searchAppTools } from "@/lib/composio/sessions";
 import { appActionResultFailed } from "@/lib/composio/result";
@@ -40,19 +40,25 @@ import {
 import { getAccountStore } from "@/lib/accounts";
 import { createSupabaseApprovalService, createSupabaseMemoryService } from "@/memory";
 import { CONTEXT_MESSAGE_LIMIT, buildTurnContext } from "@/lib/context/builder";
-import { buildUserTurn } from "@/lib/context/follow-up";
 import {
   createSupabaseContextStore,
   eraseMessagesMentioning,
 } from "@/lib/context/supabase-store";
 import { isExplicitConfirmation } from "@/lib/approvals/confirmation";
-import { buildSystemPrompt } from "@/lib/prompt/system-prompt";
-import { selectSkills } from "@/skills/router";
 import { ACTION_KINDS, recordAction } from "@/lib/actions/ledger";
 import { callTool } from "@/mcp/tools";
 import { runBrainTurn } from "@/brain";
 import { brainToolDeclarations, executeBrainTool } from "@/brain/tools";
-import { agentSharedDir, parseFileReferences, resolveAgentFiles } from "@/whatsapp/agent-files";
+import {
+  aiTargets,
+  describeAttempts,
+  generateTextWithFallback,
+  runWithFallback,
+  type AiAttempt,
+} from "@/lib/ai/router";
+import { buildBrainPrompt } from "@/whatsapp/brain-turn";
+import { createAgentFileDelivery } from "@/whatsapp/agent-delivery";
+import { agentSharedDir, resolveAgentFiles } from "@/whatsapp/agent-files";
 import {
   clearPendingReminder,
   loadPendingReminder,
@@ -80,20 +86,21 @@ import {
   publishPage,
 } from "@/lib/pages/publisher";
 import { latestEditablePage, trackPage } from "@/lib/pages/store";
+import { replaceBrokenCloudLinks } from "@/lib/pages/links";
 import { logger } from "@/lib/logger";
-import { isPublicHttpsUrl } from "@/lib/security/urls";
 
 import {
+  CHUNK_PAUSE_MS,
   createSupabaseIdentityLookup,
   createSupabaseInboundStore,
   DEFAULT_REMINDER_TITLE,
   downloadMetaMedia,
-  findImageUrl,
   formatReminderTime,
   friendshipDuration,
   handleMetaVerification,
   handleMetaWebhook,
   markMetaMessageRead,
+  missingClockHint,
   parseImageRequest,
   parseMemoryCommand,
   parsePageEditRequest,
@@ -123,6 +130,7 @@ function config() {
     openbotUrl: env[SERVER_ENV.openbotLocalUrl],
     openbotToken: env[SERVER_ENV.openbotLocalToken],
     openbotAgentId: env[SERVER_ENV.openbotAgentId],
+    reactions: env[SERVER_ENV.sahbiReactions],
   };
 }
 
@@ -158,25 +166,50 @@ export async function POST(request: Request): Promise<Response> {
     openbotUrl,
     openbotToken,
     openbotAgentId,
+    reactions,
   } = values;
 
+  // OpenBot is optional: the brain is the main path. On Vercel (or any
+  // serverless host) there is no local OpenBot, so the legacy agent is not
+  // wired and the webhook still works.
   const openbot = await resolveOpenBotConnection({ url: openbotUrl, token: openbotToken });
-  if (!appSecret || !accessToken || !phoneNumberId || !openbotAgentId || !openbot) {
+  if (!appSecret || !accessToken || !phoneNumberId) {
     return new Response("Server Misconfigured", { status: 503 });
   }
 
-  const agent = createOpenBotClient({
-    baseUrl: openbot.baseUrl,
-    token: openbot.token,
-    agentId: openbotAgentId,
-    // Design requests (Canva) can take several minutes: wait instead of
-    // abandoning the turn while the agent is still working.
-    timeoutMs: 900_000,
-    // The agent runs one turn at a time: wait for it instead of failing.
-    clearRetries: 12,
-    clearRetryDelayMs: 5_000,
-  });
+  const agent =
+    openbot && openbotAgentId
+      ? createOpenBotClient({
+          baseUrl: openbot.baseUrl,
+          token: openbot.token,
+          agentId: openbotAgentId,
+          // Design requests (Canva) can take several minutes: wait instead of
+          // abandoning the turn while the agent is still working.
+          timeoutMs: 900_000,
+          // The agent runs one turn at a time: wait for it instead of failing.
+          clearRetries: 12,
+          clearRetryDelayMs: 5_000,
+        })
+      : undefined;
   const meta = { accessToken, phoneNumberId, apiVersion };
+
+  // Legacy fallback only (the brain path never uses it): deliver media the
+  // agent answered with, without letting a failure swallow the text answer.
+  const deliverAgentMedia = createAgentFileDelivery({
+    upload: ({ bytes, mimeType }) => uploadMetaMedia({ bytes, mimeType }, meta),
+    sendImage: ({ to, mediaId, caption }) => sendMetaImage({ to, mediaId, caption }, meta),
+    sendDocument: ({ to, mediaId, filename }) =>
+      sendMetaDocument({ to, mediaId, filename }, meta),
+    resolveFiles: (refs, since) => {
+      const env = getServerEnv();
+      return resolveAgentFiles({
+        refs,
+        root: agentSharedDir(env[SERVER_ENV.openbotSharedDir]),
+        since,
+      });
+    },
+    logger,
+  });
 
   // Long texts and code never travel through WhatsApp as text: they are
   // published on the user's own page and only the link is sent.
@@ -347,26 +380,6 @@ export async function POST(request: Request): Promise<Response> {
         .limit(1);
       return (newer?.length ?? 0) > 0;
     },
-    userContext: async (phone) => {
-      const admin = getSupabaseAdmin();
-      const { data: user } = await admin
-        .from("users")
-        .select("id")
-        .eq("phone", phone)
-        .maybeSingle();
-      if (!user) return null;
-      const { data: rows } = await admin
-        .from("messages")
-        .select("role,content")
-        .eq("user_id", user.id)
-        .order("created_at", { ascending: false })
-        .limit(5);
-      if (!rows || rows.length === 0) return null;
-      return [...rows]
-        .reverse()
-        .map((row) => `${row.role}: ${String(row.content).slice(0, 300)}`)
-        .join("\n");
-    },
     // Image requests: draw the picture and send it as a real WhatsApp
     // image. Null means "not an image request", so the text paths answer.
     imageReply: async ({ text }) => {
@@ -393,8 +406,7 @@ export async function POST(request: Request): Promise<Response> {
       // when that call fails.
       let prompt = intent.prompt;
       try {
-        const expanded = await generateReply({
-          model: GEMINI_MODELS.free,
+        const expanded = await generateTextWithFallback("drafting", {
           systemPrompt:
             "You write prompts for an image generator. The user describes an image in any language (often Tunisian Arabic). Reply with ONE detailed English prompt that depicts exactly what they asked: subject, setting, style, colors, lighting, composition. If it is about Sahbi, its logo or its mascot, keep the fixed brand identity: a golden-yellow friendly robot with a dark screen face on a bright yellow circle, working on a laptop. Never answer the request yourself and never add explanations or quotes.",
           history: [],
@@ -592,7 +604,7 @@ export async function POST(request: Request): Promise<Response> {
           });
           await clearPendingReminder(phone).catch(() => {});
           return finish(
-            `✅ باهي، باش نذكّرك: ${reminderOffer.title} — ${formatReminderTime(new Date(reminderOffer.dueAt))}.`,
+            `✅ باهي، باش نذكّرك: ${reminderOffer.title} — ${formatReminderTime(new Date(reminderOffer.dueAt))} بتوقيت تونس.`,
           );
         }
         if (/^\s*(لا\s*تذكير|بلا\s*تذكير|non\s*rappel|no\s*reminder)\s*[.!]?\s*$/i.test(text)) {
@@ -631,8 +643,15 @@ export async function POST(request: Request): Promise<Response> {
       const reminder = parseReminderRequest(text);
       if (reminder) {
         if (!reminder.dueAt) {
+          const day = missingClockHint(text);
+          if (day) {
+            const label = day === "tomorrow" ? "غدوة" : "اليوم";
+            return finish(
+              `باهي، ${label} الساعة قداش بالضبط؟ قولي مثلاً: فكرني ${label} الساعة 9 😎`,
+            );
+          }
           return finish(
-            "باهي، وقتاش تحب نذكرك؟ قولي مثلاً: فكرني بعد 10 دقائق، ولا غدوة الساعة 9 😎",
+            "باهي، وقتاش تحب نذكرك؟ قولي مثلاً: فكرني بعد 10 دقائق، ولا غدوة الساعة 9 (بتوقيت تونس) 😎",
           );
         }
         const created = await createTaskWithReminder({
@@ -651,7 +670,7 @@ export async function POST(request: Request): Promise<Response> {
         const subject =
           reminder.title === DEFAULT_REMINDER_TITLE ? "" : `: ${reminder.title}`;
         return finish(
-          `✅ باهي، باش نفكرك ${formatReminderTime(reminder.dueAt)}${subject} 😎`,
+          `✅ باهي، باش نفكرك ${formatReminderTime(reminder.dueAt)} بتوقيت تونس${subject} 😎`,
         );
       }
 
@@ -816,7 +835,7 @@ export async function POST(request: Request): Promise<Response> {
             .maybeSingle();
         }
         return finish(
-          `⏰ أجلت «${task.title}» ${minutes} دقيقة، التذكير باش يجيك ${formatReminderTime(new Date(due))}.`,
+          `⏰ أجلت «${task.title}» ${minutes} دقيقة، التذكير باش يجيك ${formatReminderTime(new Date(due))} بتوقيت تونس.`,
         );
       }
 
@@ -836,8 +855,7 @@ export async function POST(request: Request): Promise<Response> {
           );
         }
         try {
-          const generated = await generateReply({
-            model: GEMINI_MODELS.free,
+          const generated = await generateTextWithFallback("complex", {
             systemPrompt:
               "You revise an existing HTML page. Reply with ONE full HTML5 document only: inline CSS in <style>, optional inline JS in <script>, no external libraries, no markdown fences, no explanations. Apply the requested change and keep everything else intact.",
             history: [],
@@ -931,8 +949,7 @@ export async function POST(request: Request): Promise<Response> {
         }
 
         try {
-          const generated = await generateReply({
-            model: GEMINI_MODELS.free,
+          const generated = await generateTextWithFallback("complex", {
             systemPrompt:
               "You build complete, self-contained HTML pages. Reply with ONE full HTML5 document only: inline CSS in <style>, optional inline JS in <script>, no external libraries, no markdown fences, no explanations. Mobile-first, accessible, in the user's language (Tunisian Arabic is fine for the text).",
             history: [],
@@ -1334,23 +1351,22 @@ export async function POST(request: Request): Promise<Response> {
         excludeWaMessageId: messageId,
       });
       const history = context.history;
-      // ONE prompt builder: identity + selected Tunisian skills + live
-      // Africa/Tunis clock + accuracy/tools rules + durable memory.
-      const systemPrompt = buildSystemPrompt({
-        now: new Date(),
+      // One composition point (`src/whatsapp/brain-turn.ts`): unified prompt,
+      // routed Tunisian skills, live Tunis clock, durable memory and the
+      // short-follow-up pointer. Unit tested without Meta/Gemini.
+      const { systemPrompt, userMessage } = buildBrainPrompt({
+        text,
+        quotedText,
+        history,
         durable: context.durable,
-        skills: selectSkills(text),
         degraded: context.degraded,
         channel: "whatsapp",
       });
-      const baseUserMessage = quotedText
-        ? `[En réponse à : "${quotedText.slice(0, 500)}"]\n${text}`
-        : text;
-      // «كمّل»، «بدلو»، «ترجملي»: point explicitly at the previous topic.
-      const userMessage = buildUserTurn(baseUserMessage, history);
       // ONE brain: native function calling + internal tools + the durable
       // context assembled just above. No shared OpenBot chat, no context wipe,
-      // no second "fast" path that answers without memory.
+      // no second "fast" path that answers without memory. Each model round
+      // goes through the key chain; attempts feed the billing label.
+      const aiAttempts: AiAttempt[] = [];
       const result = await runBrainTurn({
         model: GEMINI_MODELS.free,
         systemPrompt,
@@ -1358,6 +1374,28 @@ export async function POST(request: Request): Promise<Response> {
         userMessage,
         timeoutMs: 30_000,
         tools: brainToolDeclarations(),
+        generate: (input) =>
+          runWithFallback(
+            "chat",
+            (target, budget) => {
+              if (target.provider !== "gemini") {
+                throw new Error("Groq ne sert pas le cerveau (appels d'outils).");
+              }
+              return generateContentTurn({
+                ...input,
+                model: target.model,
+                timeoutMs: budget.timeoutMs ?? input.timeoutMs,
+                credential: { apiKey: target.apiKey, baseUrl: target.baseUrl },
+              });
+            },
+            {
+              // Tool calling needs Gemini: Groq is a text-only fallback.
+              targets: aiTargets("chat").filter((target) => target.provider === "gemini"),
+              maxTotalMs: 30_000,
+              attemptTimeoutMs: 20_000,
+              onAttempt: (attempt) => aiAttempts.push(attempt),
+            },
+          ),
         executeTool: (call) =>
           executeBrainTool({
             name: call.name,
@@ -1383,7 +1421,7 @@ export async function POST(request: Request): Promise<Response> {
           await store.recordUsage(
             ident.primary_code,
             result.usage.totalTokens,
-            "WhatsApp fast reply",
+            describeAttempts("WhatsApp fast reply", aiAttempts),
           );
         }
       } catch {
@@ -1393,14 +1431,57 @@ export async function POST(request: Request): Promise<Response> {
       return finalReply;
     },
     media: {
-      download: ({ mediaId }) =>
-        downloadMetaMedia({ mediaId, accessToken, apiVersion }),
-      transcribe: ({ bytes, mimeType }) =>
-        transcribeAudio({
-          base64: Buffer.from(bytes).toString("base64"),
-          mimeType,
-          model: GEMINI_MODELS.free,
-        }),
+      download: async ({ mediaId }) => {
+        const startedAt = Date.now();
+        const media = await downloadMetaMedia({ mediaId, accessToken, apiVersion });
+        logger.info("whatsapp.media_download", {
+          media_id: mediaId,
+          ms: Date.now() - startedAt,
+          bytes: media.bytes.byteLength,
+          mime_type: media.mimeType,
+        });
+        return media;
+      },
+      transcribe: async ({ bytes, mimeType }) => {
+        const startedAt = Date.now();
+        const base64 = Buffer.from(bytes).toString("base64");
+        try {
+          const text = await runWithFallback(
+            "audio",
+            (target, budget) => {
+              if (target.provider !== "gemini") {
+                throw new Error("La transcription audio nécessite Gemini.");
+              }
+              return transcribeAudio({
+                base64,
+                mimeType,
+                model: target.model,
+                timeoutMs: budget.timeoutMs,
+                credential: { apiKey: target.apiKey, baseUrl: target.baseUrl },
+              });
+            },
+            // 15 s total, 8 s per key: a hanging key leaves room for the next.
+            { maxTotalMs: 15_000, attemptTimeoutMs: 8_000 },
+          );
+          logger.info("whatsapp.media_transcribed", {
+            ms: Date.now() - startedAt,
+            bytes: bytes.byteLength,
+            mime_type: mimeType,
+            model: GEMINI_MODELS.transcribe,
+            chars: text.length,
+          });
+          return text;
+        } catch (error) {
+          logger.warn("whatsapp.media_transcribe_failed", {
+            ms: Date.now() - startedAt,
+            bytes: bytes.byteLength,
+            mime_type: mimeType,
+            model: GEMINI_MODELS.transcribe,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          throw error;
+        }
+      },
       analyze: async ({ phone, bytes, mimeType, caption, filename }) => {
         const lower = mimeType.toLowerCase();
         const isText =
@@ -1427,15 +1508,25 @@ export async function POST(request: Request): Promise<Response> {
           .filter(Boolean)
           .join("\n");
 
-        const raw = await analyzeDocument({
-          ...(isText
-            ? { text: Buffer.from(bytes).toString("utf8") }
-            : { base64: Buffer.from(bytes).toString("base64") }),
-          mimeType,
-          prompt,
-          model: GEMINI_MODELS.free,
-          timeoutMs: 60_000,
-        });
+        const raw = await runWithFallback(
+          "vision",
+          (target, budget) => {
+            if (target.provider !== "gemini") {
+              throw new Error("La lecture de fichiers nécessite Gemini.");
+            }
+            return analyzeDocument({
+              ...(isText
+                ? { text: Buffer.from(bytes).toString("utf8") }
+                : { base64: Buffer.from(bytes).toString("base64") }),
+              mimeType,
+              prompt,
+              model: target.model,
+              timeoutMs: budget.timeoutMs ?? 60_000,
+              credential: { apiKey: target.apiKey, baseUrl: target.baseUrl },
+            });
+          },
+          { maxTotalMs: 60_000, attemptTimeoutMs: 30_000 },
+        );
 
         const match = /\{[\s\S]*\}\s*$/.exec(raw.trim());
         interface BillMeta {
@@ -1478,97 +1569,14 @@ export async function POST(request: Request): Promise<Response> {
         }. اكتب: نعم تذكير`;
       },
     },
-    agent,
-    // The agent may answer a design request with a direct export URL or a
-    // Canva design link: deliver a real WhatsApp image instead of a link.
-    deliverImageFromAnswer: async ({ phone, answer, since }) => {
-      const url = findImageUrl(answer);
-      if (url && isPublicHttpsUrl(url)) {
-        try {
-          const response = await fetch(url, {
-            signal: AbortSignal.timeout(30_000),
-            redirect: "error",
-          });
-          if (!response.ok) return false;
-          const length = Number(response.headers.get("content-length") ?? "0");
-          if (length > 5 * 1024 * 1024) return false;
-          const mimeType = (response.headers.get("content-type") ?? "").split(";")[0]?.trim() ?? "";
-          if (!mimeType.startsWith("image/")) return false;
-          const bytes = new Uint8Array(await response.arrayBuffer());
-          if (bytes.byteLength === 0 || bytes.byteLength > 5 * 1024 * 1024) return false;
-          const mediaId = await uploadMetaMedia({ bytes, mimeType }, meta);
-          await sendMetaImage({ to: phone, mediaId, caption: "هاك التصميم 😎" }, meta);
-          return true;
-        } catch (error) {
-          logger.warn("whatsapp.agent_image_delivery_failed", {
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-      }
-
-      // Local artifacts written by the agent (PNG, SVG, PDF...): send the
-      // real file, never just its name. Only fresh files inside the shared
-      // folder are eligible, so another user's file can never leak.
-      const refs = parseFileReferences(answer);
-      if (refs.length > 0) {
-        const env = getServerEnv();
-        const files = await resolveAgentFiles({
-          refs,
-          root: agentSharedDir(env[SERVER_ENV.openbotSharedDir]),
-          since,
-        }).catch(() => []);
-        let delivered = false;
-        for (const file of files) {
-          try {
-            const mediaId = await uploadMetaMedia(
-              { bytes: file.bytes, mimeType: file.mimeType },
-              meta,
-            );
-            if (file.isImage) {
-              await sendMetaImage({ to: phone, mediaId, caption: file.filename }, meta);
-            } else {
-              await sendMetaDocument(
-                { to: phone, mediaId, filename: file.filename },
-                meta,
-              );
-            }
-            delivered = true;
-          } catch (error) {
-            logger.warn("whatsapp.agent_file_send_failed", {
-              filename: file.filename,
-              error: error instanceof Error ? error.message : String(error),
-            });
-          }
-        }
-        if (delivered) {
-          // The text answer still goes out: it explains the files.
-          return false;
-        }
-      }
-
-      // Canva designs are exported inside the USER's own Composio session
-      // by the agent tools. The old shared global Canva token is retired:
-      // never export one user's design with another user's account.
-      return false;
-    },
-    // The agent's long/code answers follow the same rule as the fast path.
-    deliverLongAnswer: async ({ phone, answer }) => {
-      if (!needsExternalPage(answer)) return false;
-      try {
-        const url = await publishTextPage(phone, answer);
-        await sendMetaText({ to: phone, text: `✅ هاك الصفحة كاملة:\n${url}` }, meta);
-      } catch (error) {
-        logger.warn("whatsapp.agent_long_answer_publish_failed", {
-          error: error instanceof Error ? error.message : String(error),
-        });
-        await sendMetaText(
-          { to: phone, text: "ما نجمتش ننشر الصفحة توة 🙏 عاود الطلب بعد شوية." },
-          meta,
-        ).catch(() => {});
-      }
-      // Either the link or the honest failure went out: never the long text.
-      return true;
-    },
+    // Legacy agent only when OpenBot is configured (never on Vercel).
+    ...(agent ? { agent } : {}),
+    // Emotional reaction hints are on by default; SAHBI_REACTIONS=off
+    // disables them without touching the code.
+    reactions: !/^(off|0|false|no)$/i.test(reactions ?? ""),
+    // Legacy agent answers that carry an image URL or a local artifact are
+    // delivered as real WhatsApp media (helper: `src/whatsapp/agent-delivery.ts`).
+    deliverImageFromAnswer: deliverAgentMedia,
     // Inbound and outbound turns are already persisted with their Meta ids by
     // the webhook core and the sender: no second local copy exists anymore.
     sender: {
@@ -1588,7 +1596,26 @@ export async function POST(request: Request): Promise<Response> {
             finalText = "ما نجمتش ننشر الصفحة توة 🙏 عاود الطلب بعد شوية.";
           }
         }
-        const ids = await sendMetaText({ to, text: finalText }, meta);
+
+        // A cloud link that was not just published may be stale (short-lived
+        // connect link, erased page, model repeating old history): verify it
+        // before delivery instead of sending a 404.
+        if (/sahbi\.tn\/cloud\//i.test(finalText)) {
+          const checked = await replaceBrokenCloudLinks(finalText).catch(() => ({
+            text: finalText,
+            broken: [] as string[],
+          }));
+          finalText = checked.text;
+          if (checked.broken.length > 0) {
+            logger.warn("whatsapp.broken_page_link", { count: checked.broken.length });
+            finalText = `${finalText}\n\nالرابط القديم ما بقاش يخدم — اطلب مني الصفحة من جديد ونعطيك رابط جديد.`;
+          }
+        }
+
+        const ids = await sendMetaText(
+          { to, text: finalText, pauseMs: CHUNK_PAUSE_MS },
+          meta,
+        );
         const waMessageId = ids[0];
         if (waMessageId) {
           // Log our own replies by their Meta id so a later quoted reply

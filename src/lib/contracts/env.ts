@@ -8,7 +8,15 @@ export const SERVER_ENV = {
   supabaseUrl: "SUPABASE_URL",
   supabaseServiceRoleKey: "SUPABASE_SERVICE_ROLE_KEY",
   geminiApiKey: "GEMINI_API_KEY",
+  /** Ordered Gemini key pool (comma separated); falls back to GEMINI_API_KEY. */
+  geminiApiKeys: "GEMINI_API_KEYS",
+  /** Task-to-key mapping: `vision=2,audio=3,chat=1,...` (1-based pool index). */
+  geminiKeyRoles: "GEMINI_KEY_ROLES",
   geminiBaseUrl: "GEMINI_BASE_URL",
+  /** Optional Groq text path (enabled only when both key and model are set). */
+  groqApiKey: "GROQ_API_KEY",
+  groqBaseUrl: "GROQ_BASE_URL",
+  groqModel: "GROQ_MODEL",
   /** Bearer secret that protects the Sahbi MCP endpoint (/api/mcp). */
   sahbiMcpSecret: "SAHBI_MCP_SECRET",
   /** Local OpenBot automation API (only when Local scripts is enabled). */
@@ -19,12 +27,14 @@ export const SERVER_ENV = {
   openbotSharedDir: "OPENBOT_SHARED_DIR",
   /** Vercel cron secret (Authorization: Bearer). */
   cronSecret: "CRON_SECRET",
-  /** Public Meta WhatsApp Cloud API gateway. */
+  /** Meta WhatsApp Cloud API gateway. */
   whatsappVerifyToken: "WHATSAPP_VERIFY_TOKEN",
   whatsappAppSecret: "WHATSAPP_APP_SECRET",
   whatsappAccessToken: "WHATSAPP_ACCESS_TOKEN",
   whatsappPhoneNumberId: "WHATSAPP_PHONE_NUMBER_ID",
   whatsappApiVersion: "WHATSAPP_API_VERSION",
+  /** Emotional reaction hints on inbound messages: "off" disables them. */
+  sahbiReactions: "SAHBI_REACTIONS",
   /** Canva REST API app (developer.canva.com -> your app credentials). */
   canvaClientId: "CANVA_CLIENT_ID",
   canvaClientSecret: "CANVA_CLIENT_SECRET",
@@ -54,6 +64,7 @@ export const PUBLIC_ENV = {
 
 export const ENV_DEFAULTS = {
   geminiBaseUrl: "https://generativelanguage.googleapis.com/v1beta",
+  groqBaseUrl: "https://api.groq.com/openai/v1",
   whatsappApiVersion: "v25.0",
   siteUrl: "http://localhost:3000",
 } as const;

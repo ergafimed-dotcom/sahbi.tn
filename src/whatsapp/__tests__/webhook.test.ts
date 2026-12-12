@@ -11,6 +11,7 @@ import {
   WORKING_ACK_PHRASES,
   type WebhookDeps,
 } from "@/whatsapp/webhook";
+import { readBeforeTypingMs } from "@/whatsapp/rhythm";
 
 describe("reaction hints", () => {
   it("reacts once, matching the intent, and stays quiet otherwise", () => {
@@ -20,6 +21,18 @@ describe("reaction hints", () => {
     expect(reactionFor("اربط Gmail")).toBe("🔗");
     expect(reactionFor("تم")).toBe("👍");
     expect(reactionFor("صباح الخير، شنوة الأخبار؟")).toBeNull();
+  });
+
+  it("nods to clear feelings with one emoji", () => {
+    expect(reactionFor("برافو، يعطيك الصحة!")).toBe("🥰");
+    expect(reactionFor("انت مزيان")).toBe("🥰");
+    expect(reactionFor("ههههه")).toBe("😂");
+    expect(reactionFor("غضبت برشا من الحكاية")).toBe("😤");
+    expect(reactionFor("حزين برشا على اللي صار")).toBe("😟");
+    expect(reactionFor("واااو، مفاجأة!")).toBe("😲");
+    expect(reactionFor("ما فهمتش شنوة تحب")).toBe("🤔");
+    // Ambiguous filler is not a clear feeling: no reaction.
+    expect(reactionFor("فاش")).toBeNull();
   });
 });
 
@@ -74,6 +87,29 @@ function audioPayload(messageId: string, from = "21628287799", mediaId = "media-
   });
 }
 
+/** Several inbound text messages in ONE Meta payload (a typed burst). */
+function multiPayload(items: Array<{ id: string; text: string }>): string {
+  return JSON.stringify({
+    entry: [
+      {
+        changes: [
+          {
+            value: {
+              messages: items.map(({ id, text }) => ({
+                id,
+                from: "21628287799",
+                type: "text",
+                text: { body: text },
+                timestamp: "1790000000",
+              })),
+            },
+          },
+        ],
+      },
+    ],
+  });
+}
+
 function createDeps(overrides: Partial<WebhookDeps> = {}) {
   const claimed = new Set<string>();
   const perPhone = new Map<string, number>();
@@ -117,6 +153,8 @@ function createDeps(overrides: Partial<WebhookDeps> = {}) {
         typingCalls.push(id);
       },
     },
+    // Human pause between read and typing: instant in tests.
+    sleep: async () => {},
     ...overrides,
   };
 
@@ -158,12 +196,34 @@ describe("Meta webhook core", () => {
     expect(agentCalls[0]?.text).toContain("fash kenna nehkiw?");
   });
 
-  it("shows the typing indicator", async () => {
+  it("shows the typing indicator after marking the message read", async () => {
     const { deps, reads, typingCalls } = createDeps();
     await handleMetaWebhook(signedRequest(payload("wamid.3", "Ahla")), deps);
 
+    expect(reads).toEqual(["wamid.3"]);
     expect(typingCalls).toEqual(["wamid.3"]);
-    expect(reads).toEqual([]);
+  });
+
+  it("paces the typing indicator: read, short pause, then typing", async () => {
+    const order: string[] = [];
+    let pausedFor = 0;
+    const { deps } = createDeps({
+      sleep: async (ms) => {
+        pausedFor = ms;
+        order.push("pause");
+      },
+    });
+    deps.sender.markRead = async () => {
+      order.push("read");
+    };
+    deps.sender.typing = async () => {
+      order.push("typing");
+    };
+
+    await handleMetaWebhook(signedRequest(payload("wamid.rhythm", "Ahla bik")), deps);
+
+    expect(order.slice(0, 3)).toEqual(["read", "pause", "typing"]);
+    expect(pausedFor).toBe(readBeforeTypingMs("Ahla bik"));
   });
 
   it("renews the typing indicator every 20s and clears it", async () => {
@@ -440,7 +500,7 @@ describe("Meta webhook core", () => {
     await handleMetaWebhook(signedRequest(audioPayload("wamid.v2")), deps);
 
     expect(agentCalls).toHaveLength(0);
-    expect(sent[0]?.text).toContain("voice");
+    expect(sent[0]?.text).toContain("الفويس");
     expect(finished).toEqual([{ id: "wa:wamid.v2", status: "failed" }]);
   });
 
@@ -609,10 +669,68 @@ describe("Meta webhook core", () => {
     expect(sent).toEqual([{ to: "+21628287799", text: "أهلا بيك" }]);
   });
 
+  it("lets the last message of a burst answer for all of them", async () => {
+    const brainReply = vi.fn(async () => "جواب واحد");
+    const { deps, sent, finished } = createDeps({ brainReply });
+
+    await handleMetaWebhook(
+      signedRequest(
+        multiPayload([
+          { id: "wamid.burst.a", text: "نحب" },
+          { id: "wamid.burst.b", text: "ميزانية" },
+          { id: "wamid.burst.c", text: "للشهر هذا" },
+        ]),
+      ),
+      deps,
+    );
+
+    expect(brainReply).toHaveBeenCalledTimes(1);
+    const call = (brainReply.mock.calls as unknown as Array<[{ text: string }]>)[0]?.[0];
+    expect(call?.text).toBe("للشهر هذا");
+    expect(sent).toEqual([{ to: "+21628287799", text: "جواب واحد" }]);
+    expect(finished).toEqual([
+      { id: "wa:wamid.burst.a", status: "done" },
+      { id: "wa:wamid.burst.b", status: "done" },
+      { id: "wa:wamid.burst.c", status: "done" },
+    ]);
+  });
+
+  it("reacts once with a matching emoji, and never blocks on a failed reaction", async () => {
+    const reacted: Array<{ messageId: string; emoji: string }> = [];
+    const first = createDeps();
+    first.deps.sender.react = async ({ messageId, emoji }) => {
+      reacted.push({ messageId, emoji });
+    };
+
+    await handleMetaWebhook(
+      signedRequest(payload("wamid.react.1", "يعطيك الصحة، برافو!")),
+      first.deps,
+    );
+
+    expect(reacted).toEqual([{ messageId: "wamid.react.1", emoji: "🥰" }]);
+    expect(first.sent).toHaveLength(1);
+
+    const second = createDeps();
+    second.deps.sender.react = async () => {
+      throw new Error("reaction refused");
+    };
+    await handleMetaWebhook(signedRequest(payload("wamid.react.2", "ههههه")), second.deps);
+    expect(second.sent).toHaveLength(1);
+  });
+
+  it("skips reactions when they are disabled", async () => {
+    const react = vi.fn(async () => {});
+    const { deps } = createDeps({ reactions: false });
+    deps.sender.react = react;
+
+    await handleMetaWebhook(signedRequest(payload("wamid.react.off", "برافو!")), deps);
+
+    expect(react).not.toHaveBeenCalled();
+  });
+
   it("replies through the brain without calling the shared agent", async () => {
     const brainReply = vi.fn(async () => "Ahla bik !");
     const { deps, agentCalls, sent, finished } = createDeps({ brainReply });
-
     const response = await handleMetaWebhook(signedRequest(payload("wamid.5", "salem")), deps);
     expect(response.status).toBe(200);
     expect(brainReply).toHaveBeenCalledWith({
@@ -632,6 +750,26 @@ describe("Meta webhook core", () => {
 
     await handleMetaWebhook(signedRequest(payload("wamid.6", "salem")), deps);
     expect(agentCalls).toHaveLength(1);
+  });
+
+  it("works without a legacy OpenBot agent when the brain answers", async () => {
+    const brainReply = vi.fn(async () => "جواب من العقل");
+    const { deps, sent } = createDeps({ brainReply });
+    deps.agent = undefined;
+
+    await handleMetaWebhook(signedRequest(payload("wamid.noagent", "salem")), deps);
+
+    expect(sent).toEqual([{ to: "+21628287799", text: "جواب من العقل" }]);
+  });
+
+  it("finishes quietly when neither the brain nor the legacy agent is available", async () => {
+    const { deps, sent, finished } = createDeps();
+    deps.agent = undefined;
+
+    await handleMetaWebhook(signedRequest(payload("wamid.noagent2", "salem")), deps);
+
+    expect(sent).toHaveLength(0);
+    expect(finished).toEqual([{ id: "wa:wamid.noagent2", status: "done" }]);
   });
 
   it("answers invite-shaped messages deterministically without the agent", async () => {
@@ -655,5 +793,80 @@ describe("Meta webhook core", () => {
     const { deps } = createDeps();
     const response = await handleMetaWebhook(signedRequest("not-json"), deps);
     expect(response.status).toBe(400);
+  });
+
+  it("answers an unavailable attachment without asking the model to guess", async () => {
+    const brainReply = vi.fn(async () => "محتوى مخترع");
+    const recordMessage = vi.fn(async () => {});
+    const { deps, sent, finished } = createDeps({ brainReply, recordMessage });
+
+    await handleMetaWebhook(
+      signedRequest(payload("wamid.omit1", "<document omis>")),
+      deps,
+    );
+
+    expect(brainReply).not.toHaveBeenCalled();
+    expect(sent[0]?.text).toContain("ما وصلنيش");
+    expect(recordMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ content: "[وسيط غير متاح]", role: "user" }),
+    );
+    expect(finished).toEqual([{ id: "wa:wamid.omit1", status: "done" }]);
+  });
+
+  it("keeps real text and warns the brain when the attachment is missing", async () => {
+    const brainReply = vi.fn(async () => "وصلني النص");
+    const { deps } = createDeps({ brainReply });
+
+    await handleMetaWebhook(
+      signedRequest(payload("wamid.omit2", "bonjour <image omise>")),
+      deps,
+    );
+
+    expect(brainReply).toHaveBeenCalledTimes(1);
+    const firstCall = (brainReply.mock.calls as unknown as Array<[{ text?: string }]>)[0]?.[0];
+    const text = firstCall?.text ?? "";
+    expect(text).toContain("bonjour");
+    expect(text).not.toContain("omise");
+    expect(text).toContain("ما وصلش مقروء");
+  });
+
+  it("asks for a resend when a voice note never arrived", async () => {
+    const brainReply = vi.fn(async () => "محتوى مخترع");
+    const { deps, sent } = createDeps({ brainReply });
+
+    await handleMetaWebhook(
+      signedRequest(payload("wamid.omit3", "<message vocal omis>")),
+      deps,
+    );
+
+    expect(brainReply).not.toHaveBeenCalled();
+    expect(sent[0]?.text).toContain("ما وصلنيش");
+  });
+
+  it("still answers when the conversation log write fails", async () => {
+    const brainReply = vi.fn(async () => "جاوبت رغم مشكل السياق");
+    const recordMessage = vi.fn(async () => {
+      throw new Error("db down");
+    });
+    const { deps, sent } = createDeps({ brainReply, recordMessage });
+
+    await handleMetaWebhook(signedRequest(payload("wamid.ctx1", "salem")), deps);
+
+    expect(brainReply).toHaveBeenCalledTimes(1);
+    expect(sent).toEqual([
+      { to: "+21628287799", text: "جاوبت رغم مشكل السياق" },
+    ]);
+  });
+
+  it("passes a Tunisian confirmation to the brain untouched", async () => {
+    const brainReply = vi.fn(async () => "✅ تنفّذت");
+    const { deps, sent } = createDeps({ brainReply });
+
+    await handleMetaWebhook(signedRequest(payload("wamid.conf1", "بعثو")), deps);
+
+    expect(brainReply).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "بعثو" }),
+    );
+    expect(sent[0]?.text).toBe("✅ تنفّذت");
   });
 });

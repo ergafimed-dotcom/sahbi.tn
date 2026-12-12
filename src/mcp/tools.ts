@@ -29,7 +29,7 @@ import {
 import { publishConnectPage } from "@/lib/pages/connect-publish";
 import { trackPage } from "@/lib/pages/store";
 import { analyzeDocument } from "@/lib/gemini/client";
-import { GEMINI_MODELS } from "@/lib/contracts/gemini";
+import { runWithFallback } from "@/lib/ai/router";
 import { resolveAttachment } from "@/lib/vision/attachments";
 import { SERVER_ENV } from "@/lib/contracts/env";
 import { getServerEnv } from "@/lib/env/server";
@@ -534,17 +534,27 @@ async function readImage(args: Record<string, unknown>): Promise<McpToolResult> 
       "ما لقيتش صورة جديدة في مرفقات صاحبي. اطلب من المستخدم يعاود يبعثها.",
     );
   }
-  const text = await analyzeDocument({
-    base64: Buffer.from(found.bytes).toString("base64"),
-    mimeType: found.mimeType,
-    prompt: [
-      "وصف الصورة بدقة بالدارجة التونسية (الموضوع، النصوص، الأرقام، التفاصيل المهمة).",
-      "إذا تكون نص أو فاتورة أو عقد، استخرج كل النصوص والأرقام والتواريخ كما هي.",
-      "ما تخترعش حاجة موش موجودة في الصورة.",
-    ].join(" "),
-    model: GEMINI_MODELS.free,
-    timeoutMs: 60_000,
-  });
+  const text = await runWithFallback(
+    "vision",
+    (target, budget) => {
+      if (target.provider !== "gemini") {
+        throw new Error("La lecture d'images nécessite Gemini.");
+      }
+      return analyzeDocument({
+        base64: Buffer.from(found.bytes).toString("base64"),
+        mimeType: found.mimeType,
+        prompt: [
+          "وصف الصورة بدقة بالدارجة التونسية (الموضوع، النصوص، الأرقام، التفاصيل المهمة).",
+          "إذا تكون نص أو فاتورة أو عقد، استخرج كل النصوص والأرقام والتواريخ كما هي.",
+          "ما تخترعش حاجة موش موجودة في الصورة.",
+        ].join(" "),
+        model: target.model,
+        timeoutMs: budget.timeoutMs ?? 60_000,
+        credential: { apiKey: target.apiKey, baseUrl: target.baseUrl },
+      });
+    },
+    { maxTotalMs: 60_000, attemptTimeoutMs: 30_000 },
+  );
   return textResult({ text, mimeType: found.mimeType });
 }
 

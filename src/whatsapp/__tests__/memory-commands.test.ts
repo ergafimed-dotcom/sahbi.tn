@@ -19,6 +19,19 @@ describe("parseMemoryCommand", () => {
     expect(parseMemoryCommand("je m'appelle Amine")).toEqual({ kind: "name", value: "Amine" });
   });
 
+  it("accepts a name correction and stops at a glued connector", () => {
+    expect(parseMemoryCommand("ناديني محمد")).toEqual({ kind: "name", value: "محمد" });
+    expect(parseMemoryCommand("call me Med")).toEqual({ kind: "name", value: "Med" });
+    expect(parseMemoryCommand("اسمي محمد وعندي مشكل")).toEqual({
+      kind: "name",
+      value: "محمد",
+    });
+    expect(parseMemoryCommand("اسمي محمد بن علي")).toEqual({
+      kind: "name",
+      value: "محمد بن علي",
+    });
+  });
+
   it("does not confuse a reminder request with a memory", () => {
     expect(parseMemoryCommand("تذكرني بعد 10 دقائق")).toBeNull();
   });

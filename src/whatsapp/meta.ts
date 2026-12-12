@@ -3,6 +3,8 @@
 import { Buffer } from "node:buffer";
 import { createHmac, timingSafeEqual } from "node:crypto";
 
+import { splitMessage } from "./text-split";
+
 export const META_TEXT_LIMIT = 4096;
 
 export interface MetaInboundText {
@@ -172,6 +174,8 @@ export interface MetaSendConfig {
   phoneNumberId: string;
   apiVersion: string;
   fetchImpl?: typeof fetch;
+  /** Waits between two text batches; tests inject a no-op. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 async function postMeta(payload: unknown, config: MetaSendConfig): Promise<unknown> {
@@ -196,14 +200,26 @@ async function postMeta(payload: unknown, config: MetaSendConfig): Promise<unkno
   }
 }
 
-/** Sends text and resolves with the Meta message ids, one per chunk. */
+/**
+ * Sends text and resolves with the Meta message ids, one per chunk.
+ *
+ * Long text is split on meaning (see `text-split.ts`), not mid-word, and a
+ * short pause separates the batches so the answer reads like a person
+ * sending a few messages instead of one wall of text.
+ */
 export async function sendMetaText(
-  input: { to: string; text: string },
+  input: { to: string; text: string; pauseMs?: number },
   config: MetaSendConfig,
 ): Promise<string[]> {
+  const sleep =
+    config.sleep ??
+    ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const chunks = splitMessage(input.text, META_TEXT_LIMIT);
   const ids: string[] = [];
-  for (const chunk of chunkMetaText(input.text)) {
+  for (let index = 0; index < chunks.length; index += 1) {
+    const chunk = chunks[index]!;
     if (chunk.length === 0) continue;
+    if (index > 0 && input.pauseMs && input.pauseMs > 0) await sleep(input.pauseMs);
     const result = await postMeta(
       {
         messaging_product: "whatsapp",
@@ -297,37 +313,24 @@ export async function sendMetaDocument(
   );
 }
 
-/** Blue double checks for the user's message. */
 /** Reacts to one inbound message (a lightweight "I got it" hint). */
 export async function sendMetaReaction(
   input: { to: string; messageId: string; emoji: string },
-  config: {
-    accessToken: string;
-    phoneNumberId: string;
-    apiVersion: string;
-    fetchImpl?: typeof fetch;
-  },
+  config: MetaSendConfig,
 ): Promise<void> {
-  const url = `https://graph.facebook.com/${config.apiVersion}/${config.phoneNumberId}/messages`;
-  const response = await (config.fetchImpl ?? fetch)(url, {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${config.accessToken}`,
-      "content-type": "application/json",
-    },
-    body: JSON.stringify({
+  await postMeta(
+    {
       messaging_product: "whatsapp",
       recipient_type: "individual",
       to: input.to,
       type: "reaction",
       reaction: { message_id: input.messageId, emoji: input.emoji },
-    }),
-  });
-  if (!response.ok) {
-    throw new Error(`Meta reaction failed with HTTP ${response.status}.`);
-  }
+    },
+    config,
+  );
 }
 
+/** Blue double checks for the user's message. */
 export async function markMetaMessageRead(
   messageId: string,
   config: MetaSendConfig,
@@ -341,6 +344,7 @@ export async function markMetaMessageRead(
 /**
  * Marks the message read and shows the "typing…" indicator.
  * Meta hides it after ~25s, so callers renew it every 20s while working.
+ * The Cloud API only supports the `text` indicator type today.
  */
 export async function sendMetaTypingIndicator(
   messageId: string,

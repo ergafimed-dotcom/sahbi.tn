@@ -163,3 +163,22 @@ export function formatReminderTime(date: Date): string {
   const p = zonedParts(date);
   return `${pad(p.day)}/${pad(p.month)} الساعة ${pad(p.hour)}:${pad(p.minute)}`;
 }
+
+/**
+ * A day was named («فكرني غدوة»، «rappel demain») but no hour: the caller
+ * asks for the exact time instead of silently picking one. Null when no day
+ * is named, or when a clock/relative time is already present.
+ */
+export function missingClockHint(text: string): "today" | "tomorrow" | null {
+  const normalized = normalize(text);
+  const hasTime =
+    RELATIVE.test(normalized) ||
+    RELATIVE_WORD.test(normalized) ||
+    CLOCK_KEYWORD.test(normalized) ||
+    CLOCK_COLON.test(normalized) ||
+    CLOCK_HEURE.test(normalized);
+  if (hasTime) return null;
+  if (TOMORROW.test(normalized)) return "tomorrow";
+  if (TODAY.test(normalized)) return "today";
+  return null;
+}

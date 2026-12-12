@@ -45,6 +45,36 @@ export function parseMinutes(text: string): number | null {
   return Math.min(minutes, 7 * 24 * 60);
 }
 
+/** Words that end a captured name («اسمي محمد وعندي مشكل» -> «محمد»). */
+const NAME_STOPWORDS = new Set([
+  "و",
+  "ف",
+  "من",
+  "في",
+  "عندي",
+  "عند",
+  "مع",
+  "على",
+  "بخصوص",
+  "شنوة",
+  "كيفاش",
+  "علاش",
+  "وقتاش",
+  "قداش",
+  "برشا",
+  "باهي",
+  "صحيح",
+  "مشكل",
+  "حاجة",
+  "واش",
+]);
+
+/** Connector check that also sees glued particles («وعندي» -> «عندي»). */
+function isNameStopword(word: string): boolean {
+  if (NAME_STOPWORDS.has(word)) return true;
+  return /^[وف]/.test(word) && NAME_STOPWORDS.has(word.slice(1));
+}
+
 /**
  * One memory command from a WhatsApp message, or null. Link/design/
  * reminder intents keep their own dedicated branches; this only claims
@@ -142,20 +172,22 @@ export function parseMemoryCommand(text: string): MemoryCommand | null {
     }
   }
 
-  // The user's name, learned politely and reused later.
-  // Stop at connectors: "اسمي نادية وعندي مشكل" must learn "نادية" only.
+  // The user's name, learned politely and reused later. The extra phrasings
+  // ("ناديني", "call me") let a correction replace an older stored name
+  // instead of leaving the bot stuck on a stale one.
   const named =
-    /(?:^|\s)(?:اسمي|اسمى|انا اسمي|je m'appelle|my name is)\s+([\p{L}][\p{L}'’-]*(?:\s+[\p{L}][\p{L}'’-]*){0,2})/iu.exec(
+    /(?:^|\s)(?:اسمي|اسمى|انا اسمي|ناديني|سميني|سمّيني|je m'appelle|my name is|call me|appelle[- ]moi)\s+([\p{L}][\p{L}'’-]*(?:\s+[\p{L}][\p{L}'’-]*){0,2})/iu.exec(
       t,
     );
   if (named?.[1]) {
-    const value = named[1]
-      .split(/\s+(?:و|من|في|عندي|عند|مع|على)\s+/u)[0]!
-      .trim()
-      .split(/\s+/u)
-      .slice(0, 3)
-      .join(" ")
-      .slice(0, 40);
+    // Stop at a connector even when it is glued to the name
+    // («محمد وعندي مشكل» must learn «محمد» only).
+    const kept: string[] = [];
+    for (const word of named[1].trim().split(/\s+/u).slice(0, 3)) {
+      if (isNameStopword(word)) break;
+      kept.push(word);
+    }
+    const value = kept.join(" ").slice(0, 40);
     if (value.length >= 2) return { kind: "name", value };
   }
 

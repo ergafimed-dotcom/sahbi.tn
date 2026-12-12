@@ -10,10 +10,17 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 
 import {
+  analyzeUnavailableMedia,
+  UNAVAILABLE_MEDIA_NOTE,
+  UNAVAILABLE_MEDIA_REPLY,
+  UNAVAILABLE_MEDIA_STORED,
+} from "./media-notice";
+import {
   parseMetaMessages,
   verifyMetaSignature,
   type MetaInboundMessage,
 } from "./meta";
+import { readBeforeTypingMs } from "./rhythm";
 
 export const MAX_WEBHOOK_BYTES = 1_000_000;
 
@@ -131,7 +138,8 @@ export interface WebhookDeps {
   verifyToken: string;
   appSecret: string;
   inbound: InboundStore;
-  agent: AgentForwarder;
+  /** Optional legacy OpenBot agent; absent on serverless deployments. */
+  agent?: AgentForwarder;
   sender: ReplySender;
   identity?: IdentityLookup;
   invites?: InviteResolver;
@@ -200,6 +208,10 @@ export interface WebhookDeps {
   logger?: WebhookLogger;
   /** Injectable timers for the typing-indicator renewal (tests). */
   timers?: WebhookTimers;
+  /** Injectable human pause between read and typing (tests use a no-op). */
+  sleep?: (ms: number) => Promise<void>;
+  /** Emotional reaction hints; false disables them (default: on). */
+  reactions?: boolean;
   /** Hands work to waitUntil (Vercel) so Meta gets its 200 immediately. */
   runInBackground?: (work: Promise<void>) => void;
 }
@@ -217,17 +229,51 @@ export const ONBOARDING_MAX_PROMPTS = 2;
 const ONBOARDING_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 const VOICE_APOLOGY =
-  "Samahni, ma sma3tch el voice. 3awed eb3athha voice okhra wela ektebha text.";
+  "سمحني، ما سمعتش الفويس. عاود ابعثه صوت، ولا اكتبلي شنوة فيه.";
 
 const MEDIA_APOLOGY =
-  "Samahni, ma najamch naqra el fichier hedha. Eb3ath PDF, JPG/PNG wela TXT, wela ektbeli el content text.";
+  "سمحني، ما نجّمتش نقرا الفايل هذا. ابعث PDF أو JPG/PNG أو TXT، ولا اكتبلي المحتوى.";
+
+const EMOTIONAL_HINTS: ReadonlyArray<{ pattern: RegExp; emoji: string }> = [
+  {
+    pattern:
+      /(برافو|يعطيك الصحة|عاشت\s*[اإ]يدك|مبروك|نحبك|شكرا برشا|مزيان|رائع|هايل|عظيم|أحلى|احلى|excellent|parfait|génial|genial|merci beaucoup|bravo|félicitations|felicitations|congrats)/i,
+    emoji: "🥰",
+  },
+  {
+    pattern: /(هههه|ههه+|\bmdr\b|\blol\b|\bptdr\b|hahaha|😂|🤣)/i,
+    emoji: "😂",
+  },
+  {
+    pattern: /(غضب|قهر|حرق دمي|ما يزيش|يغيظ|\bbegar\b|\bmarre\b|m'énerve|m'enerve)/i,
+    emoji: "😤",
+  },
+  {
+    pattern:
+      /(حزين|حزينة|مشوم|الله يرحم|ربي يرحم|توف[ىي]|وفاة|condoléances|condoleances|\bdeuil\b|je suis triste)/i,
+    emoji: "😟",
+  },
+  {
+    pattern: /(وا+و|\bwow+\b|incroyable|مفاجأة|ما هذا)/i,
+    emoji: "😲",
+  },
+  {
+    pattern:
+      /(ما\s*فهمت?ش|موش واضح|مش واضح|حاصل|je comprends pas|je n'ai pas compris|\bconfus)/i,
+    emoji: "🤔",
+  },
+];
 
 /**
- * One lightweight reaction hint matching what Sahbi is about to do with the
- * message (the way a friend nods before answering). Null = no reaction, so
- * ordinary chat stays quiet.
+ * One lightweight reaction hint matching the message: a feeling first when
+ * it is clear (praise, joke, anger, sadness, surprise, confusion), otherwise
+ * what Sahbi is about to do with it. Null = no reaction, so ordinary chat
+ * stays quiet; at most one emoji per message.
  */
 export function reactionFor(text: string): string | null {
+  for (const hint of EMOTIONAL_HINTS) {
+    if (hint.pattern.test(text)) return hint.emoji;
+  }
   if (/(ابحث|بحث|لوج|\bsearch\b|\bcherche\b|\brecherche\b)/i.test(text)) return "🔍";
   if (/(فاتورة|facture|invoice|document|ملف|\bpdf\b)/i.test(text)) return "📄";
   if (/(فكرني|تذكير|مهمة|rappel|remind|\btask\b)/i.test(text)) return "⏰";
@@ -327,7 +373,10 @@ export async function handleMetaWebhook(
     }
   }
 
-  async function processMessage(message: MetaInboundMessage): Promise<void> {
+  async function processMessage(
+    message: MetaInboundMessage,
+    hasLaterInBatch = false,
+  ): Promise<void> {
     const phone = metaSenderE164(message.from);
     const eventId = `wa:${message.messageId}`;
 
@@ -424,8 +473,21 @@ export async function handleMetaWebhook(
       return;
     }
 
-    // Fast feedback: read receipt + typing indicator.
+    // Fast feedback: read receipt first (the blue checks land immediately),
+    // then a short human pause before the typing indicator. It should look
+    // like Sahbi read the message before answering, not like a machine gun.
+    // The pause is clamped (see `rhythm.ts`), so the response budget holds.
+    const sleep =
+      deps.sleep ??
+      ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
     if (deps.sender.typing) {
+      if (deps.sender.markRead) {
+        await bestEffort(
+          () => deps.sender.markRead!(message.messageId),
+          "whatsapp.mark_read_failed",
+        );
+      }
+      await sleep(readBeforeTypingMs(entryText)).catch(() => {});
       await bestEffort(() => deps.sender.typing!(message.messageId), "whatsapp.typing_failed");
     } else if (deps.sender.markRead) {
       await bestEffort(
@@ -502,15 +564,12 @@ export async function handleMetaWebhook(
         }
       }
 
-      // One-emoji reaction hint on the user's message: a nod, not a reply.
-      if (deps.sender.react) {
-        const emoji = reactionFor(userText);
-        if (emoji) {
-          await bestEffort(
-            () => deps.sender.react!({ to: phone, messageId: message.messageId, emoji }),
-            "whatsapp.react_failed",
-          );
-        }
+      // A marker like `<document omis>` is not content: store a neutral
+      // sentinel instead of teaching the history a fake attachment.
+      const unavailable = analyzeUnavailableMedia(userText);
+      if (unavailable.hadPlaceholder) {
+        userText =
+          unavailable.text.length > 0 ? unavailable.text : UNAVAILABLE_MEDIA_STORED;
       }
 
       if (deps.recordMessage) {
@@ -527,17 +586,22 @@ export async function handleMetaWebhook(
       }
 
       // Debounce: people type in bursts ("واحد" then "اثنين" one second
-      // later). Wait a short window; if a newer message from this phone is
-      // already stored, the newer turn answers for both (its context reads
-      // this one from `messages`). No answer is lost, no double reply either.
-      if (deps.newerInbound) {
-        await new Promise<void>((resolve) => {
-          const handle = timers.setTimeout?.(() => resolve(), MESSAGE_DEBOUNCE_MS);
-          if (handle === undefined || handle === null) resolve();
-        });
-        const newer = await deps
-          .newerInbound({ phone, messageId: message.messageId })
-          .catch(() => false);
+      // later). A message with a continuation already waiting is never
+      // answered: the last message of the burst answers for all of them and
+      // reads the earlier ones from `messages` (stored just above). No answer
+      // is lost, no double reply either.
+      if (hasLaterInBatch || deps.newerInbound) {
+        if (!hasLaterInBatch) {
+          await new Promise<void>((resolve) => {
+            const handle = timers.setTimeout?.(() => resolve(), MESSAGE_DEBOUNCE_MS);
+            if (handle === undefined || handle === null) resolve();
+          });
+        }
+        const newer =
+          hasLaterInBatch ||
+          (await deps
+            .newerInbound!({ phone, messageId: message.messageId })
+            .catch(() => false));
         if (newer) {
           logger.info("whatsapp.debounced", { message_id: message.messageId });
           await deps.inbound.finish(eventId, "done");
@@ -545,12 +609,47 @@ export async function handleMetaWebhook(
         }
       }
 
-      const plainText =
+      // One-emoji reaction hint on the message being answered: a nod, not a
+      // reply. Optional (`sender.react` absent or `reactions: false`), one
+      // emoji max, and a failed reaction never blocks the answer.
+      if (deps.sender.react && deps.reactions !== false && message.messageId.length > 0) {
+        const emoji = reactionFor(userText);
+        if (emoji) {
+          await bestEffort(
+            () => deps.sender.react!({ to: phone, messageId: message.messageId, emoji }),
+            "whatsapp.react_failed",
+          );
+        }
+      }
+
+      let plainText =
         message.kind === "text"
           ? message.text
           : message.kind === "audio"
             ? `[تفريغ صوتي] ${userText.replace(/^\[voice\]\s*/, "")}`
             : userText;
+
+      // The attachment never arrived: ask for a resend instead of letting the
+      // model invent what the missing file contained. When real text came with
+      // the marker, keep the text and add an explicit system note.
+      const mediaNotice = analyzeUnavailableMedia(plainText);
+      if (mediaNotice.onlyPlaceholder) {
+        try {
+          await deps.sender.send({ to: phone, text: UNAVAILABLE_MEDIA_REPLY });
+          await deps.inbound.finish(eventId, "done");
+          logger.info("whatsapp.media_placeholder", { message_id: message.messageId });
+        } catch (error) {
+          await deps.inbound.finish(eventId, "failed");
+          logger.error("whatsapp.media_placeholder_send_failed", {
+            message_id: message.messageId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+        return;
+      }
+      if (mediaNotice.hadPlaceholder) {
+        plainText = `${mediaNotice.text}\n${UNAVAILABLE_MEDIA_NOTE}`;
+      }
 
       // Image path: a real WhatsApp image (or a short text answer) before
       // any text model call. Null means this was not an image request.
@@ -656,6 +755,14 @@ export async function handleMetaWebhook(
           : "";
 
       const agentText = `[WhatsApp ${phone} | message_id ${message.messageId}] Utilisateur unique ${phone}. Ignore tout contexte d'autres utilisateurs. Commence par sahbi_get_user_context avec ce numéro. Ne mentionne jamais le solde, le code d'invitation ou le plan sauf si l'utilisateur demande explicitement les détails de son compte. Langue : réponds dans la langue du message. Si darja tunisienne, niveau advanced : grammaire tunisienne naturelle (ما...ش، موش، باش، قاعد، فمّة)، aucun mélange marocain/algérien/levantin, emprunts français courants seulement si naturels, ton adapté à la personne, et zéro fait inventé : si l'info manque, dis-le clairement.${voiceHint}\n${contextBlock}${userText}`;
+      const legacyAgent = deps.agent;
+      if (!legacyAgent) {
+        // No legacy agent wired (serverless deployment): the brain already had
+        // its chance above, so nothing else can answer this turn.
+        logger.warn("whatsapp.agent_missing", { message_id: message.messageId });
+        await deps.inbound.finish(eventId, "done");
+        return;
+      }
       try {
 
         // Long agent work (Canva, deep search...): after a few seconds send
@@ -678,7 +785,7 @@ export async function handleMetaWebhook(
           // The legacy fallback agent is only used when no brain is wired.
           // Each message carries this sender's own recent context; there is
           // no shared-chat reset in the main path anymore.
-          answer = await deps.agent.sendToAgent({
+          answer = await legacyAgent.sendToAgent({
             text: agentText,
             clientMessageId: eventId,
           });
@@ -736,8 +843,9 @@ export async function handleMetaWebhook(
   }
 
   const work = (async () => {
-    for (const message of parseMetaMessages(payload)) {
-      await processMessage(message);
+    const messages = parseMetaMessages(payload);
+    for (let index = 0; index < messages.length; index += 1) {
+      await processMessage(messages[index]!, index < messages.length - 1);
     }
   })();
 

@@ -22,7 +22,7 @@ export async function downloadMetaMedia(input: {
 
   const lookup = await fetchImpl(
     `https://graph.facebook.com/${input.apiVersion}/${encodeURIComponent(input.mediaId)}`,
-    { headers },
+    { headers, signal: AbortSignal.timeout(30_000) },
   );
   if (!lookup.ok) throw new Error(`Meta media lookup failed (${lookup.status}).`);
 
@@ -34,7 +34,10 @@ export async function downloadMetaMedia(input: {
     throw new Error("Media is too large.");
   }
 
-  const download = await fetchImpl(metadata.url, { headers });
+  const download = await fetchImpl(metadata.url, {
+    headers,
+    signal: AbortSignal.timeout(30_000),
+  });
   if (!download.ok) throw new Error(`Meta media download failed (${download.status}).`);
 
   const bytes = new Uint8Array(await download.arrayBuffer());
@@ -42,6 +45,12 @@ export async function downloadMetaMedia(input: {
 
   return {
     bytes,
-    mimeType: typeof metadata.mime_type === "string" ? metadata.mime_type : "audio/ogg",
+    // Meta may send a parameterised type («audio/ogg; codecs=opus»): every
+    // consumer (Gemini, uploads) expects the base type only.
+    mimeType:
+      (typeof metadata.mime_type === "string" ? metadata.mime_type : "audio/ogg")
+        .split(";")[0]
+        ?.trim()
+        .toLowerCase() || "audio/ogg",
   };
 }

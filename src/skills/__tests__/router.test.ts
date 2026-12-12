@@ -33,6 +33,11 @@ describe("selectSkills", () => {
     expect(selectSkills("لخّصلي هالملاحظات في جدول")).toContain("task-craft");
   });
 
+  it("routes shorten/rewrite wording to task-craft", () => {
+    expect(selectSkills("قصّرلي هذا النص وعاود صياغته")).toContain("task-craft");
+    expect(selectSkills("summarize this for WhatsApp")).toContain("task-craft");
+  });
+
   it("never routes more than the cap", () => {
     const ids = selectSkills(
       "فاتورة وميزانية وجواز سفر وCV ورابط مشبوه ولخّصلي كل شيء",

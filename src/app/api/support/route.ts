@@ -2,7 +2,7 @@ import { z } from "zod";
 
 import { SERVER_ENV } from "@/lib/contracts/env";
 import { getServerEnv } from "@/lib/env/server";
-import { generateReply } from "@/lib/gemini/client";
+import { generateTextWithFallback } from "@/lib/ai/router";
 import { clientKey, rateLimit, rateLimitResponse } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
@@ -70,14 +70,13 @@ export async function POST(request: Request): Promise<Response> {
     // available and answers instantly (Spark-like behaviour).
     if (key.length > 0 && !key.toLowerCase().startsWith("mock")) {
       try {
-        const result = await generateReply({
+        const result = await generateTextWithFallback("writing", {
           systemPrompt: SYSTEM_PROMPT,
           history: [],
           userMessage: body.message,
-          model: "gemini-3.5-flash-lite",
           timeoutMs: 15_000,
         });
-        return Response.json({ reply: result.text, source: "gemini" });
+        return Response.json({ reply: result.text, source: result.target.provider });
       } catch {
         // fall through to the local answer
       }

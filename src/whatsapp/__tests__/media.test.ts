@@ -16,7 +16,11 @@ describe("Meta media download", () => {
       const url = String(input);
       calls.push(url);
       if (url.includes("graph.facebook.com")) {
-        return json({ url: "https://lookaside.example/voice", mime_type: "audio/ogg", file_size: 3 });
+        return json({
+          url: "https://lookaside.example/voice",
+          mime_type: "audio/ogg; codecs=opus",
+          file_size: 3,
+        });
       }
       return new Response(new Uint8Array([1, 2, 3]), { status: 200 });
     });

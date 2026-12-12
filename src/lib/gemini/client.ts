@@ -114,7 +114,7 @@ function assertComplete(response: GeminiResponse, model: GeminiModelId): void {
   if (response.candidates?.[0]?.finishReason === "MAX_TOKENS") {
     throw new AppError("LLM_ERROR", "Gemini output was truncated (MAX_TOKENS).", {
       retryable: true,
-      context: { model },
+      context: { model, reason: "max_tokens" },
     });
   }
 }
@@ -126,14 +126,33 @@ function joinedText(response: GeminiResponse): string {
     .trim();
 }
 
+/**
+ * «audio/ogg; codecs=opus» -> «audio/ogg»: the Gemini API wants the base
+ * media type, and Meta sends parameterised types for WhatsApp media.
+ */
+function baseMimeType(mimeType: string): string {
+  return mimeType.split(";")[0]?.trim().toLowerCase() || mimeType;
+}
+
+/** A resolved Gemini credential from the key pool (never logged). */
+export interface GeminiCredential {
+  apiKey?: string;
+  baseUrl?: string;
+}
+
 /** Shared HTTP call: timeout, status, schema and error-payload handling. */
 async function requestGemini(input: {
   model: GeminiModelId;
   body: GeminiGenerateContentRequest;
   timeoutMs: number;
+  credential?: GeminiCredential;
 }): Promise<{ data: GeminiResponse; latencyMs: number }> {
   const env = getServerEnv();
-  const baseUrl = env[SERVER_ENV.geminiBaseUrl].replace(/\/+$/, "");
+  const baseUrl = (input.credential?.baseUrl ?? env[SERVER_ENV.geminiBaseUrl]).replace(
+    /\/+$/,
+    "",
+  );
+  const apiKey = input.credential?.apiKey ?? env[SERVER_ENV.geminiApiKey];
   const startedAt = Date.now();
 
   const controller = new AbortController();
@@ -144,7 +163,7 @@ async function requestGemini(input: {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        "x-goog-api-key": env[SERVER_ENV.geminiApiKey],
+        "x-goog-api-key": apiKey,
       },
       body: JSON.stringify(input.body),
       signal: controller.signal,
@@ -201,7 +220,9 @@ async function requestGemini(input: {
 }
 
 /** Calls Gemini and returns the joined text reply, latency and token usage. */
-export async function generateReply(input: GenerateReplyInput): Promise<GenerateReplyResult> {
+export async function generateReply(
+  input: GenerateReplyInput & { credential?: GeminiCredential },
+): Promise<GenerateReplyResult> {
   const body: GeminiGenerateContentRequest = {
     systemInstruction: { parts: [{ text: input.systemPrompt }] },
     contents: buildContents(input.history, input.userMessage),
@@ -216,6 +237,7 @@ export async function generateReply(input: GenerateReplyInput): Promise<Generate
     model: input.model,
     body,
     timeoutMs: input.timeoutMs,
+    credential: input.credential,
   });
 
   assertComplete(data, input.model);
@@ -248,10 +270,13 @@ export async function analyzeDocument(input: {
   prompt: string;
   model: GeminiModelId;
   timeoutMs?: number;
+  credential?: GeminiCredential;
 }): Promise<string> {
   const parts: GeminiGenerateContentRequest["contents"][number]["parts"] = [];
   if (input.base64) {
-    parts.push({ inlineData: { mimeType: input.mimeType, data: input.base64 } });
+    parts.push({
+      inlineData: { mimeType: baseMimeType(input.mimeType), data: input.base64 },
+    });
   }
   if (input.text) parts.push({ text: input.text.slice(0, 30_000) });
   parts.push({ text: input.prompt });
@@ -264,6 +289,7 @@ export async function analyzeDocument(input: {
     model: input.model,
     body,
     timeoutMs: input.timeoutMs ?? 60_000,
+    credential: input.credential,
   });
   assertComplete(data, input.model);
   const text = joinedText(data);
@@ -279,7 +305,9 @@ export async function analyzeDocument(input: {
  * Unlike `generateReply`, an empty text is NOT an error when the model asked
  * for tools: the brain then executes them and sends the results back.
  */
-export async function generateContentTurn(input: ContentTurnInput): Promise<ContentTurnResult> {
+export async function generateContentTurn(
+  input: ContentTurnInput & { credential?: GeminiCredential },
+): Promise<ContentTurnResult> {
   const body: GeminiGenerateContentRequest = {
     systemInstruction: { parts: [{ text: input.systemPrompt }] },
     contents: input.contents,
@@ -296,6 +324,7 @@ export async function generateContentTurn(input: ContentTurnInput): Promise<Cont
     model: input.model,
     body,
     timeoutMs: input.timeoutMs,
+    credential: input.credential,
   });
 
   const candidate = data.candidates?.[0];
@@ -341,19 +370,39 @@ export async function generateContentTurn(input: ContentTurnInput): Promise<Cont
   };
 }
 
-/** Transcribes a short audio clip with Gemini's multimodal input. */
+/**
+ * Total budget for one voice transcription (all attempts included).
+ * The dedicated transcribe model answers a short voice note in ~1 s, so
+ * 15 s is generous while keeping a failed note from freezing the chat.
+ */
+export const TRANSCRIBE_TIMEOUT_MS = 15_000;
+
+/**
+ * Transcribes a short audio clip with Gemini's multimodal input.
+ *
+ * `timeoutMs` is the TOTAL budget (default 40 s), not a per-attempt timeout:
+ * a stalled provider can never hold the background webhook work past the
+ * platform limit (`maxDuration`). A transient failure gets one second chance
+ * only when the remaining budget can still cover a meaningful attempt.
+ */
 export async function transcribeAudio(input: {
   base64: string;
   mimeType: string;
   model: GeminiModelId;
   timeoutMs?: number;
+  credential?: GeminiCredential;
 }): Promise<string> {
   const body: GeminiGenerateContentRequest = {
     contents: [
       {
         role: "user",
         parts: [
-          { inlineData: { mimeType: input.mimeType, data: input.base64 } },
+          {
+            inlineData: {
+              mimeType: baseMimeType(input.mimeType),
+              data: input.base64,
+            },
+          },
           {
             text: [
               "Transcris fidèlement cet audio dans sa langue d'origine (darja tunisienne incluse).",
@@ -367,16 +416,37 @@ export async function transcribeAudio(input: {
     generationConfig: { temperature: 0, maxOutputTokens: 4096 },
   };
 
-  const { data } = await requestGemini({
-    model: input.model,
-    body,
-    timeoutMs: input.timeoutMs ?? 30_000,
-  });
-  assertComplete(data, input.model);
+  const deadline = Date.now() + (input.timeoutMs ?? TRANSCRIBE_TIMEOUT_MS);
 
-  const text = joinedText(data);
-  if (text.length === 0) {
-    throw new AppError("LLM_ERROR", "Gemini returned an empty transcription.");
+  const attempt = async (): Promise<string> => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      throw new AppError("LLM_TIMEOUT", "Gemini transcription budget exhausted.", {
+        retryable: false,
+        context: { model: input.model },
+      });
+    }
+    const { data } = await requestGemini({
+      model: input.model,
+      body,
+      timeoutMs: remaining,
+      credential: input.credential,
+    });
+    assertComplete(data, input.model);
+
+    const text = joinedText(data);
+    if (text.length === 0) {
+      throw new AppError("LLM_ERROR", "Gemini returned an empty transcription.");
+    }
+    return text;
+  };
+
+  try {
+    return await attempt();
+  } catch (error) {
+    if (!(error instanceof AppError) || !error.retryable) throw error;
+    // A timeout already consumed the budget: do not retry it.
+    if (deadline - Date.now() < 500) throw error;
+    return attempt();
   }
-  return text;
 }

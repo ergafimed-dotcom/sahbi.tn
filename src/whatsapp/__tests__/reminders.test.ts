@@ -4,6 +4,7 @@ import { zonedTimeToUtc } from "@/lib/date";
 import {
   DEFAULT_REMINDER_TITLE,
   formatReminderTime,
+  missingClockHint,
   parseReminderRequest,
 } from "@/whatsapp/reminders";
 
@@ -84,5 +85,22 @@ describe("formatReminderTime", () => {
         zonedTimeToUtc({ year: 2026, month: 12, day: 10, hour: 13, minute: 45 }),
       ),
     ).toBe("10/12 الساعة 13:45");
+  });
+});
+
+describe("missingClockHint", () => {
+  it("spots a named day without an hour", () => {
+    expect(missingClockHint("فكرني غدوة")).toBe("tomorrow");
+    expect(missingClockHint("rappel demain")).toBe("tomorrow");
+    expect(missingClockHint("ذكرني اليوم بموعد الطبيب")).toBe("today");
+  });
+
+  it("stays quiet when a time is already present", () => {
+    expect(missingClockHint("فكرني غدوة الساعة 9")).toBeNull();
+    expect(missingClockHint("فكرني بعد 5 دقائق")).toBeNull();
+  });
+
+  it("stays quiet for a dayless reminder", () => {
+    expect(missingClockHint("فكرني في موضوع الرصيد")).toBeNull();
   });
 });

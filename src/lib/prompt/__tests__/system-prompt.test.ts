@@ -57,4 +57,27 @@ describe("buildSystemPrompt", () => {
     expect(prompt).toContain("ما تخترعش");
     expect(prompt).toContain("بلا تأكيد صريح");
   });
+
+  it("shapes practical answers: summary first, short steps, fast summaries", () => {
+    const prompt = buildSystemPrompt({ now: new Date("2026-12-12T09:05:00.000Z") });
+    expect(prompt).toContain("## شكل الجواب");
+    expect(prompt).toContain("خلاصة مباشرة");
+    expect(prompt).toContain("خطوات مرقّمة");
+    expect(prompt).toContain("«لخّص»، «قصّر»، «عاود صياغتها»");
+    expect(prompt).toContain("متابعة لسياق سابق");
+  });
+
+  it("never denies web search and pins the latest name", () => {
+    const prompt = buildSystemPrompt({ now: new Date("2026-12-12T09:05:00.000Z") });
+    expect(prompt).toContain("sahbi_web_search");
+    expect(prompt).toContain("ما عنديش إنترنت");
+    expect(prompt).toContain("آخر اسم قاله المستخدم");
+    expect(prompt).toContain("2-4 جمل");
+  });
+
+  it("forbids inventing cloud page links", () => {
+    const prompt = buildSystemPrompt({ now: new Date("2026-12-12T09:05:00.000Z") });
+    expect(prompt).toContain("ما تكتبش رابط صفحة من عندك");
+    expect(prompt).toContain("my.sahbi.tn");
+  });
 });

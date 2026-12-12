@@ -10,6 +10,12 @@ import type { Plan } from "./domain";
 export const GEMINI_MODELS = {
   free: "gemini-3.5-flash-lite",
   pro: "gemini-3.5-flash",
+  /**
+   * Dedicated speech-to-text model. Measured on a 5 s WhatsApp-style OGG
+   * Opus clip: ~0.5-1.8 s, versus 35-45 s+ (often timing out) with
+   * flash-lite. Never use a chat model for voice transcription.
+   */
+  transcribe: "gemini-3.5-transcribe",
 } as const;
 
 export type GeminiModelId = (typeof GEMINI_MODELS)[keyof typeof GEMINI_MODELS];
