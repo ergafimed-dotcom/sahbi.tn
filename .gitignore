@@ -1,0 +1,31 @@
+# dependencies
+node_modules/
+
+# next.js
+.next/
+out/
+next-env.d.ts
+
+# build artifacts
+*.tsbuildinfo
+coverage/
+
+# env files (never commit real secrets)
+.env
+.env.local
+.env*.local
+
+# per-user local memory + pending link markers (never commit user data)
+data/discuss/
+data/integrations/
+
+# local caches + data backups (never commit)
+.vitest/
+backups/
+
+# misc
+.vercel
+.DS_Store
+*.log
+
+data/pending-reminders/

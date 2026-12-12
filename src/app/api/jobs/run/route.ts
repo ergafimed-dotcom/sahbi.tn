@@ -1,0 +1,96 @@
+/**
+ * Protected durable-job tick.
+ * Call it from a cron, a routine or manually:
+ *   curl -H "Authorization: Bearer $SAHBI_MCP_SECRET" https://sahbi.tn/api/jobs/run
+ */
+
+import { createHash, timingSafeEqual } from "node:crypto";
+
+import { createReminderExecutor, createSupabaseJobStore, runDueJobs } from "@/jobs";
+import { SERVER_ENV } from "@/lib/contracts/env";
+import { getServerEnv } from "@/lib/env/server";
+import { logger } from "@/lib/logger";
+import { getSupabaseAdmin } from "@/lib/supabase/client";
+import { purgeDueDeletions } from "@/lib/privacy/deletion";
+import { sendMetaText } from "@/whatsapp";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
+
+function authorized(request: Request, secret: string): boolean {
+  const header = request.headers.get("authorization") ?? "";
+  const provided = /^Bearer\s+(.+)$/i.exec(header)?.[1]?.trim();
+  if (!provided) return false;
+  const a = createHash("sha256").update(provided, "utf8").digest();
+  const b = createHash("sha256").update(secret, "utf8").digest();
+  return timingSafeEqual(a, b);
+}
+
+export async function GET(request: Request): Promise<Response> {
+  let env: ReturnType<typeof getServerEnv>;
+  try {
+    env = getServerEnv();
+  } catch (error) {
+    logger.error("jobs.env_unavailable", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return new Response("Server Misconfigured", { status: 503 });
+  }
+
+  const secrets = [env[SERVER_ENV.sahbiMcpSecret], env[SERVER_ENV.cronSecret]].filter(
+    (value): value is string => Boolean(value),
+  );
+  if (secrets.length === 0) return new Response("Server Misconfigured", { status: 503 });
+  if (!secrets.some((secret) => authorized(request, secret))) {
+    return new Response("Unauthorized", { status: 401 });
+  }
+
+  // The 7-day account deletions are executed here, not in the chat: the
+  // promise stays real even if the user never writes again.
+  const deletions = await purgeDueDeletions({ admin: getSupabaseAdmin() }).catch((error) => {
+    logger.error("jobs.deletion_purge_failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return { purged: 0, failed: 0 };
+  });
+
+  const accessToken = env[SERVER_ENV.whatsappAccessToken];
+  const phoneNumberId = env[SERVER_ENV.whatsappPhoneNumberId];
+  const apiVersion = env[SERVER_ENV.whatsappApiVersion];
+  if (!accessToken || !phoneNumberId) {
+    return new Response("WhatsApp gateway not configured", { status: 503 });
+  }
+
+  const supabase = getSupabaseAdmin();
+  const summary = await runDueJobs({
+    store: createSupabaseJobStore(),
+    executor: createReminderExecutor({
+      async getCommitment(id) {
+        const { data, error } = await supabase
+          .from("commitments")
+          .select("id, user_id, title, status")
+          .eq("id", id)
+          .maybeSingle();
+        if (error) throw new Error(error.message);
+        return data as { id: string; user_id: string; title: string; status: string } | null;
+      },
+      async getUserPhone(userId) {
+        const { data, error } = await supabase
+          .from("users")
+          .select("phone")
+          .eq("id", userId)
+          .maybeSingle();
+        if (error) throw new Error(error.message);
+        return data?.phone ?? null;
+      },
+      async send({ to, text }) {
+        await sendMetaText({ to, text }, { accessToken, phoneNumberId, apiVersion });
+      },
+    }),
+    limit: 20,
+  });
+
+  logger.info("jobs.run", { ...summary, deletions });
+  return Response.json({ ...summary, deletions });
+}

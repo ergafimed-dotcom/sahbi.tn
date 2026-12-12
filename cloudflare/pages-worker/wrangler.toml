@@ -1,0 +1,21 @@
+# Sahbi user pages + private dashboards, served from KV.
+# Public URLs: https://sahbi.tn/cloud/<slug>
+# The agent can move this to agent.sahbi.tn later by changing the route and
+# SAHBI_PAGES_BASE_URL once that DNS record exists.
+name = "sahbi-agent-pages"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = false
+
+routes = [
+  { pattern = "sahbi.tn/cloud/*", zone_name = "sahbi.tn" },
+  { pattern = "www.sahbi.tn/cloud/*", zone_name = "sahbi.tn" },
+  { pattern = "agent.sahbi.tn/cloud/*", zone_name = "sahbi.tn" },
+  { pattern = "my.sahbi.tn/cloud/*", zone_name = "sahbi.tn" }
+]
+
+[[kv_namespaces]]
+binding = "SAHBI_PAGES"
+id = "f8c17b8686834c3bbba96bf87a5371eb"
+
+# PAGES_ADMIN_SECRET is set with `wrangler secret put`, never in this file.

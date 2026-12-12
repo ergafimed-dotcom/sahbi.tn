@@ -1,0 +1,1547 @@
+/**
+ * Public Meta WhatsApp Cloud API webhook.
+ * Inbound text -> OpenBot agent -> answer -> Meta Graph API.
+ *
+ * Configure the callback URL in Meta:
+ *   https://sahbi.tn/api/whatsapp/webhook
+ * with WHATSAPP_VERIFY_TOKEN, and subscribe to the "messages" field.
+ */
+
+import { Buffer } from "node:buffer";
+import { createHash } from "node:crypto";
+
+import { waitUntil } from "@vercel/functions";
+
+import { createOpenBotClient } from "@/lib/openbot/client";
+import { resolveOpenBotConnection } from "@/lib/openbot/config";
+import { createTaskWithReminder } from "@/jobs/tasks";
+import { SERVER_ENV } from "@/lib/contracts/env";
+import { GEMINI_MODELS } from "@/lib/contracts/gemini";
+import { getServerEnv } from "@/lib/env/server";
+import { getSupabaseAdmin } from "@/lib/supabase/client";
+import { analyzeDocument, generateReply, transcribeAudio } from "@/lib/gemini/client";
+import { generateImage } from "@/lib/images/client";
+import { connectAppToolkit, executeAppTool, searchAppTools } from "@/lib/composio/sessions";
+import { appActionResultFailed } from "@/lib/composio/result";
+import {
+  INTEGRATION_PROVIDERS,
+  isBareConfirmation,
+  listLinkedIntegrations,
+  mentionsLinking,
+  parseIntegrationRequest,
+  recordVerifiedIntegration,
+  TOOLKIT_BY_PROVIDER,
+} from "@/lib/composio/integrations";
+import {
+  clearPendingIntegration,
+  loadPendingIntegration,
+  savePendingIntegration,
+} from "@/lib/composio/pending";
+import { getAccountStore } from "@/lib/accounts";
+import { createSupabaseMemoryService } from "@/memory";
+import {
+  appendDiscussTurn,
+  compactDiscussFile,
+  forgetDiscussLines,
+  loadDiscussTail,
+  parseDiscussHistory,
+} from "@/whatsapp/discuss";
+import { agentSharedDir, parseFileReferences, resolveAgentFiles } from "@/whatsapp/agent-files";
+import {
+  clearPendingReminder,
+  loadPendingReminder,
+  savePendingReminder,
+} from "@/whatsapp/pending-reminders";
+import {
+  cancelDeletion,
+  confirmAccountDeletion,
+  deletionConfirmedCard,
+  deletionOfferCard,
+  eraseMessageHistory,
+  getActiveAccountDeletion,
+  requestAccountDeletion,
+} from "@/lib/privacy/deletion";
+import { buildDashboardHtml } from "@/lib/pages/dashboard";
+import { gatherDashboardData } from "@/lib/pages/dashboard-data";
+import { normalizeGeneratedHtml, pageTitle } from "@/lib/pages/html";
+import { publishConnectPage } from "@/lib/pages/connect-publish";
+import { buildAnswerPageHtml, needsExternalPage } from "@/lib/pages/answer";
+import { realLogoDataUri } from "@/lib/pages/assets";
+import {
+  dashboardSlug,
+  myPagesBaseUrl,
+  publicPagesBaseUrl,
+  publishPage,
+} from "@/lib/pages/publisher";
+import { latestEditablePage, trackPage } from "@/lib/pages/store";
+import { logger } from "@/lib/logger";
+import { isPublicHttpsUrl } from "@/lib/security/urls";
+
+import {
+  createSupabaseIdentityLookup,
+  createSupabaseInboundStore,
+  DEFAULT_REMINDER_TITLE,
+  downloadMetaMedia,
+  findImageUrl,
+  formatReminderTime,
+  friendshipDuration,
+  handleMetaVerification,
+  handleMetaWebhook,
+  markMetaMessageRead,
+  parseImageRequest,
+  parseMemoryCommand,
+  parsePageEditRequest,
+  parseReminderRequest,
+  parseWebRequest,
+  sendMetaDocument,
+  sendMetaImage,
+  sendMetaReaction,
+  sendMetaText,
+  sendMetaTypingIndicator,
+  uploadMetaMedia,
+} from "@/whatsapp";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+/** The OpenBot agent can take tens of seconds; keep the background work alive. */
+export const maxDuration = 60;
+
+function config() {
+  const env = getServerEnv();
+  return {
+    verifyToken: env[SERVER_ENV.whatsappVerifyToken],
+    appSecret: env[SERVER_ENV.whatsappAppSecret],
+    accessToken: env[SERVER_ENV.whatsappAccessToken],
+    phoneNumberId: env[SERVER_ENV.whatsappPhoneNumberId],
+    apiVersion: env[SERVER_ENV.whatsappApiVersion],
+    openbotUrl: env[SERVER_ENV.openbotLocalUrl],
+    openbotToken: env[SERVER_ENV.openbotLocalToken],
+    openbotAgentId: env[SERVER_ENV.openbotAgentId],
+  };
+}
+
+export async function GET(request: Request): Promise<Response> {
+  try {
+    const { verifyToken } = config();
+    if (!verifyToken) return new Response("Server Misconfigured", { status: 503 });
+    return handleMetaVerification(request, verifyToken);
+  } catch (error) {
+    logger.error("whatsapp.verify_env_unavailable", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return new Response("Server Misconfigured", { status: 503 });
+  }
+}
+
+export async function POST(request: Request): Promise<Response> {
+  let values: ReturnType<typeof config>;
+  try {
+    values = config();
+  } catch (error) {
+    logger.error("whatsapp.webhook_env_unavailable", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return new Response("Server Misconfigured", { status: 503 });
+  }
+
+  const {
+    appSecret,
+    accessToken,
+    phoneNumberId,
+    apiVersion,
+    openbotUrl,
+    openbotToken,
+    openbotAgentId,
+  } = values;
+
+  const openbot = await resolveOpenBotConnection({ url: openbotUrl, token: openbotToken });
+  if (!appSecret || !accessToken || !phoneNumberId || !openbotAgentId || !openbot) {
+    return new Response("Server Misconfigured", { status: 503 });
+  }
+
+  const agent = createOpenBotClient({
+    baseUrl: openbot.baseUrl,
+    token: openbot.token,
+    agentId: openbotAgentId,
+    // Design requests (Canva) can take several minutes: wait instead of
+    // abandoning the turn while the agent is still working.
+    timeoutMs: 900_000,
+    // The agent runs one turn at a time: wait for it instead of failing.
+    clearRetries: 12,
+    clearRetryDelayMs: 5_000,
+  });
+  const meta = { accessToken, phoneNumberId, apiVersion };
+
+  // Long texts and code never travel through WhatsApp as text: they are
+  // published on the user's own page and only the link is sent.
+  const publishTextPage = async (phone: string, content: string): Promise<string> => {
+    const memory = createSupabaseMemoryService();
+    const user = await memory.accounts.getOrCreateByPhone(phone);
+    const { data: ident } = await getSupabaseAdmin()
+      .from("account_identities")
+      .select("primary_code")
+      .eq("phone", phone)
+      .maybeSingle();
+    const accountCode = (ident as { primary_code?: string } | null)?.primary_code ?? user.id;
+    const published = await publishPage({
+      html: buildAnswerPageHtml({
+        answer: content,
+        logoDataUri: await realLogoDataUri(),
+      }),
+      kind: "page",
+      accountCode,
+      baseUrl: myPagesBaseUrl(),
+      fallbackBaseUrl: publicPagesBaseUrl(),
+    });
+    await trackPage({
+      userId: user.id,
+      slug: published.slug,
+      kind: "page",
+      title: "Sahbi answer",
+      url: published.url,
+    });
+    return published.url;
+  };
+
+  return handleMetaWebhook(request, {
+    verifyToken: values.verifyToken ?? "",
+    appSecret,
+    inbound: createSupabaseInboundStore(),
+    identity: createSupabaseIdentityLookup(),
+    invites: {
+      async resolve({ phone, code }) {
+        const admin = getSupabaseAdmin();
+
+        // Already linked: never mint or redeem a second identity for this
+        // number, just recall its own code.
+        const { data: existing } = await admin
+          .from("account_identities")
+          .select("account_id")
+          .eq("phone", phone)
+          .maybeSingle();
+        if (existing) {
+          const { data: mine } = await admin
+            .from("accounts")
+            .select("referral_code")
+            .eq("id", existing.account_id)
+            .maybeSingle();
+          return `✅ رقمك مربوط من قبل بحساب Sahbi${mine?.referral_code ? `، وكود الإحالة متاعك: ${mine.referral_code}` : ""}. ما تحتاجش كود جديد 😎`;
+        }
+
+        let inviterId: string | null = null;
+        const { data: byReferral } = await admin
+          .from("accounts")
+          .select("id")
+          .eq("referral_code", code)
+          .maybeSingle();
+        if (byReferral) {
+          inviterId = byReferral.id;
+        } else {
+          const { data: byInvit } = await admin
+            .from("invit_codes")
+            .select("account_id")
+            .eq("code", code)
+            .maybeSingle();
+          inviterId = byInvit?.account_id ?? null;
+        }
+        if (inviterId === null) {
+          return "❌ Hatha el code mouch sahih. Vérifie ton code invit, walla zour www.sahbi.tn bech ta5ou code jdida.";
+        }
+
+        const { data: summary, error } = await admin.rpc("open_whatsapp_account", {
+          p_phone: phone,
+          p_referral: code,
+        });
+        if (error || !summary) {
+          return "Samahni, ma najjamch nkammeel tawwa. A3awed salla, walla zour www.sahbi.tn.";
+        }
+
+        // open_whatsapp_account returns a flat summary
+        // ({ linked, phone, accountId, shortCode, credits }), not a
+        // nested account object — read its real code from accounts.
+        const flat = summary as unknown as { accountId?: string };
+        const myAccountId = flat.accountId ?? null;
+        if (myAccountId !== null && myAccountId === inviterId) {
+          return "⚠️ Hatha codek enti ! Ab3athou l sahbek bech ywali sahbek 😎";
+        }
+        let myCode = code;
+        if (myAccountId !== null) {
+          const { data: mine } = await admin
+            .from("accounts")
+            .select("referral_code")
+            .eq("id", myAccountId)
+            .maybeSingle();
+          if (mine?.referral_code) myCode = mine.referral_code;
+        }
+        return `✅ Accepté ! Ton compte Sahbi est lié à ton code d'invit. Ton code à toi : ${myCode}. Ab3athouli message bech nabdaou 😎`;
+      },
+    },
+    resetAgentContext: () => agent.clearContext(),
+    quotedText: async (messageId) => {
+      const admin = getSupabaseAdmin();
+      const { data } = await admin
+        .from("messages")
+        .select("content")
+        .eq("wa_message_id", messageId)
+        .maybeSingle();
+      return data?.content ?? null;
+    },
+    recordMessage: async ({ phone, waMessageId, role, content }) => {
+      const memory = createSupabaseMemoryService();
+      const user = await memory.accounts.getOrCreateByPhone(phone);
+      await getSupabaseAdmin()
+        .from("messages")
+        .upsert(
+          { user_id: user.id, wa_message_id: waMessageId, role, content, model: "sahbi-webhook" },
+          { onConflict: "wa_message_id", ignoreDuplicates: true },
+        );
+    },
+    userContext: async (phone) => {
+      const admin = getSupabaseAdmin();
+      const { data: user } = await admin
+        .from("users")
+        .select("id")
+        .eq("phone", phone)
+        .maybeSingle();
+      if (!user) return null;
+      const { data: rows } = await admin
+        .from("messages")
+        .select("role,content")
+        .eq("user_id", user.id)
+        .order("created_at", { ascending: false })
+        .limit(5);
+      if (!rows || rows.length === 0) return null;
+      return [...rows]
+        .reverse()
+        .map((row) => `${row.role}: ${String(row.content).slice(0, 300)}`)
+        .join("\n");
+    },
+    // Image requests: draw the picture and send it as a real WhatsApp
+    // image. Null means "not an image request", so the text paths answer.
+    imageReply: async ({ phone, text }) => {
+      // An analysed file is text to read, never an image-generation request.
+      if (text.startsWith("[file] ")) return null;
+      // "اعمللي صفحة فيها صورة" is a page, not an image.
+      if (parseWebRequest(text)?.kind === "page") return null;
+      const intent = parseImageRequest(text);
+      if (!intent) return null;
+
+      // Keep the per-user discussion memory coherent: the next message
+      // ("هاذي بحر و نخلة؟") must know what was drawn.
+      const remember = async (reply: string): Promise<void> => {
+        await appendDiscussTurn(phone, "user", text).catch(() => {});
+        await appendDiscussTurn(phone, "assistant", reply).catch(() => {});
+      };
+
+      if (intent.kind === "needs_prompt") {
+        const reply = "شنوة تحب نرسملك؟ وصفلي الصورة شوية 😎";
+        await remember(reply);
+        return { kind: "text", text: reply };
+      }
+
+      // The image model understands precise English far better than a
+      // one-line darja description: expand it first, keep the raw text
+      // when that call fails.
+      let prompt = intent.prompt;
+      try {
+        const expanded = await generateReply({
+          model: GEMINI_MODELS.free,
+          systemPrompt:
+            "You write prompts for an image generator. The user describes an image in any language (often Tunisian Arabic). Reply with ONE detailed English prompt that depicts exactly what they asked: subject, setting, style, colors, lighting, composition. If it is about Sahbi, its logo or its mascot, keep the fixed brand identity: a golden-yellow friendly robot with a dark screen face on a bright yellow circle, working on a laptop. Never answer the request yourself and never add explanations or quotes.",
+          history: [],
+          userMessage: intent.prompt,
+          timeoutMs: 15_000,
+        });
+        const cleaned = expanded.text.replace(/\s+/g, " ").trim();
+        if (cleaned.length > 0) prompt = cleaned.slice(0, 800);
+      } catch {
+        // Keep the raw description.
+      }
+
+      try {
+        // Canva is connected per user through Composio (their own account,
+        // executed by the agent tools). Never a shared/global token here:
+        // WhatsApp image requests use the built-in generator only.
+        const image = await generateImage({ prompt, timeoutMs: 45_000 });
+        await remember(`[صورة تولدت: ${intent.prompt}]`);
+        return {
+          kind: "image",
+          bytes: image.bytes,
+          mimeType: image.mimeType,
+          caption: "هاك الصورة 😎",
+        };
+      } catch (error) {
+        logger.warn("whatsapp.image_generation_failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        const reply = "Samahni, ma najamch na3mel el taswira taw 🙏 A3awed jarreb ba3d chweya.";
+        await remember(reply);
+        return { kind: "text", text: reply };
+      }
+    },
+    fastReply: async ({ phone, text, quotedText }) => {
+      const admin = getSupabaseAdmin();
+
+      const finish = async (
+        reply: string,
+        options?: { remember?: boolean },
+      ): Promise<string> => {
+        let final = reply;
+        if (needsExternalPage(reply)) {
+          try {
+            final = `✅ هاك الصفحة كاملة:\n${await publishTextPage(phone, reply)}`;
+          } catch (error) {
+            logger.warn("whatsapp.long_answer_publish_failed", {
+              error: error instanceof Error ? error.message : String(error),
+            });
+            final = "ما نجمتش ننشر الصفحة توة 🙏 عاود الطلب بعد شوية.";
+          }
+        }
+        // Local memory keeps the FULL answer even when the chat gets a link.
+        // Deletion confirmations opt out: they must not recreate the file
+        // they just erased.
+        if (options?.remember !== false) {
+          await appendDiscussTurn(phone, "user", text).catch(() => {});
+          await appendDiscussTurn(phone, "assistant", reply).catch(() => {});
+          await compactDiscussFile(phone).catch(() => {});
+        }
+        return final;
+      };
+
+      const memoryCommand = parseMemoryCommand(text);
+
+      // File analysis already happened in the media pipeline (webhook):
+      // answer it directly, no second model call, no accidental branch.
+      if (text.startsWith("[file] ")) {
+        const analysis = text.slice("[file] ".length).trim();
+        return finish(analysis.length > 0 ? analysis : "ما لقيتش معلومات واضحة في الملف.");
+      }
+
+      // Deletion flows. Two distinct paths (whole account vs messages only)
+      // and never a fake "done": the RPC must have run. Any failure is
+      // answered honestly instead of falling through to the model.
+      try {
+      const activeDeletion = await getActiveAccountDeletion(admin, phone).catch(() => null);
+      if (activeDeletion) {
+        if (memoryCommand?.kind === "deletion_cancel") {
+          const cancelled = await cancelDeletion({ admin, phone });
+          return finish(
+            cancelled
+              ? "✅ تراجعت على طلب الحذف. حسابك وبياناتك ما زالو موجودين."
+              : "ما فمّاش طلب حذف نلغيه.",
+          );
+        }
+        const when = activeDeletion.execute_after
+          ? String(activeDeletion.execute_after).slice(0, 10)
+          : "";
+        return finish(
+          `الحساب في مرحلة الحذف النهائي${when ? ` (${when})` : ""}. المساعدة موقوفة. للتراجع اكتب: تراجع عن الحذف`,
+        );
+      }
+
+      if (memoryCommand?.kind === "account_delete_request") {
+        const memory = createSupabaseMemoryService();
+        const user = await memory.accounts.getOrCreateByPhone(phone);
+        const { data: ident } = await admin
+          .from("account_identities")
+          .select("account_id")
+          .eq("phone", phone)
+          .maybeSingle();
+        if (!ident) {
+          return finish("ما لقيتش حساب Sahbi مربوط بالرقم هذا، ما فمّاش شنو نحذف.");
+        }
+        const request = await requestAccountDeletion({
+          admin,
+          userId: user.id,
+          accountId: (ident as { account_id: string }).account_id,
+          phone,
+        });
+        if (request.alreadyConfirmed) {
+          return finish("عندك طلب حذف مؤكد. للتراجع: تراجع عن الحذف");
+        }
+        return finish(deletionOfferCard(request.code));
+      }
+
+      if (memoryCommand?.kind === "account_delete_confirm") {
+        // A 6-digit message is a deletion code ONLY when a pending request
+        // exists; otherwise it stays a normal message.
+        const { data: pendingRow } = await admin
+          .from("deletion_requests")
+          .select("id")
+          .eq("phone", phone)
+          .eq("status", "pending")
+          .limit(1)
+          .maybeSingle();
+        if (pendingRow) {
+          const result = await confirmAccountDeletion({
+            admin,
+            phone,
+            code: memoryCommand.code,
+          });
+          if (result.ok) {
+            return finish(deletionConfirmedCard(result.executeAfter, memoryCommand.code));
+          }
+          if (result.reason === "wrong") {
+            return finish(`الرمز غلط. يبقى عندك ${result.attemptsLeft ?? 0} محاولات.`);
+          }
+          if (result.reason === "expired") {
+            return finish("الرمز انتهى. اكتب «احذف حسابي» باش تجيك بطاقة جديدة.");
+          }
+          if (result.reason === "locked") {
+            return finish("برشا محاولات غالطة. اكتب «احذف حسابي» باش تجيك بطاقة جديدة.");
+          }
+          return finish("ما فمّاش طلب حذف مفتوح.");
+        }
+      }
+
+      if (memoryCommand?.kind === "deletion_cancel") {
+        const cancelled = await cancelDeletion({ admin, phone });
+        return finish(
+          cancelled ? "✅ تراجعت على طلب الحذف." : "ما فمّاش طلب حذف نلغيه.",
+        );
+      }
+
+      if (memoryCommand?.kind === "messages_delete_request") {
+        return finish(
+          "باش نمسح سجل رسائلك وذاكرة المحادثة فقط، ويبقى حسابك ورصيدك ومهامك: اكتب بالضبط «احذف سجل رسائلي نهائي».",
+        );
+      }
+
+      if (memoryCommand?.kind === "messages_delete_confirm") {
+        const memory = createSupabaseMemoryService();
+        const user = await memory.accounts.getOrCreateByPhone(phone);
+        const counts = await eraseMessageHistory({ admin, userId: user.id, phone });
+        return finish(
+          `✅ حذفت سجل رسائلك وذاكرة المحادثة (${counts.messages ?? 0} رسالة). حسابك ورصيدك ومهامك بقاو كما هم.`,
+          { remember: false },
+        );
+      }
+
+      if (memoryCommand?.kind === "unlink_apps_request") {
+        return finish(
+          "حذف التطبيقات المربوطة من المحادثة ما تدرجش توة. تنجم تفصلها من لوحة Composio. وإذا حذفت حسابك كاملاً، ننحّيو كل الحسابات المرتبطة بالرقم هذا من Composio آلياً قبل الحذف النهائي.",
+        );
+      }
+      } catch (error) {
+        logger.warn("whatsapp.deletion_failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return finish(
+          "ما نجمتش ننفذ الحذف توة. ما تحذفش شي وما نقلّكش «تم». عاود بعد شوية ولا اتصل بالدعم ai@sahbi.tn.",
+        );
+      }
+
+      // A reminder OFFERED after a document becomes a task only when the
+      // user explicitly agrees. Never automatic.
+      const reminderOffer = await loadPendingReminder(phone).catch(() => null);
+      if (reminderOffer) {
+        if (
+          /^\s*(نعم\s*تذكير|زيدلي\s*تذكير|اعمللي\s*تذكير|rappel(\s*facture)?)\s*[.!]?\s*$/i.test(
+            text,
+          )
+        ) {
+          await createTaskWithReminder({
+            phone,
+            title: reminderOffer.title,
+            dueAt: reminderOffer.dueAt,
+            source: "whatsapp:document",
+          });
+          await clearPendingReminder(phone).catch(() => {});
+          return finish(
+            `✅ باهي، باش نذكّرك: ${reminderOffer.title} — ${formatReminderTime(new Date(reminderOffer.dueAt))}.`,
+          );
+        }
+        if (/^\s*(لا\s*تذكير|بلا\s*تذكير|non\s*rappel|no\s*reminder)\s*[.!]?\s*$/i.test(text)) {
+          await clearPendingReminder(phone).catch(() => {});
+          return finish("باهي، ما نعملش تذكير.");
+        }
+      }
+
+      // Friendship moment ("يا صاحبي" alone, "انت صاحبي؟"...): answer with
+      // the real duration since the first conversation, lightly.
+      const friendshipAsk =
+        /^\s*(?:يا\s+)?صاحبي\s*[؟?!.]*\s*$/i.test(text) ||
+        /(?:انت|أنت|انتي)\s+صاحبي/i.test(text) ||
+        /(?:are you|t'es|tu es)\s+(?:my\s+)?(?:friend|ami)/i.test(text);
+      if (friendshipAsk) {
+        const memory = createSupabaseMemoryService();
+        const user = await memory.accounts.getOrCreateByPhone(phone);
+        const prefs = await memory.preferences.list(user.id).catch(() => []);
+        const toldAt = prefs.find((pref) => pref.key === "profile:friendship_told")?.value;
+        const canTell =
+          !toldAt || Date.now() - Date.parse(toldAt) > 30 * 24 * 60 * 60 * 1000;
+        const since = canTell ? friendshipDuration(user.createdAt) : null;
+        if (since) {
+          await memory.preferences
+            .set(user.id, "profile:friendship_told", new Date().toISOString())
+            .catch(() => {});
+        }
+        return finish(
+          `أنا صاحبك بالطبيعة 😎${since ? ` عندي معاك كيف تو ${since} بالضبط 😅` : ""}`,
+        );
+      }
+
+      // Reminder requests ("فكرني بعد 5 دقائق", "rappel dans 2 heures"):
+      // resolved deterministically, then stored as a commitment plus a
+      // durable reminder job. No model call, so it cannot deny the feature.
+      const reminder = parseReminderRequest(text);
+      if (reminder) {
+        if (!reminder.dueAt) {
+          return finish(
+            "باهي، وقتاش تحب نذكرك؟ قولي مثلاً: فكرني بعد 10 دقائق، ولا غدوة الساعة 9 😎",
+          );
+        }
+        await createTaskWithReminder({
+          phone,
+          title: reminder.title,
+          dueAt: reminder.dueAt.toISOString(),
+          source: "whatsapp:fast",
+        });
+        const subject =
+          reminder.title === DEFAULT_REMINDER_TITLE ? "" : `: ${reminder.title}`;
+        return finish(
+          `✅ باهي، باش نفكرك ${formatReminderTime(reminder.dueAt)}${subject} 😎`,
+        );
+      }
+
+      // Durable memory: preferences the user asked to remember (with an
+      // explicit way to delete them) and follow-ups on pending tasks.
+      // Deterministic, so memory never depends on the model. Deletion kinds
+      // were fully handled above and never reach this block.
+      if (
+        memoryCommand &&
+        (memoryCommand.kind === "remember" ||
+          memoryCommand.kind === "name" ||
+          memoryCommand.kind === "show" ||
+          memoryCommand.kind === "forget" ||
+          memoryCommand.kind === "task")
+      ) {
+        const memory = createSupabaseMemoryService();
+        const user = await memory.accounts.getOrCreateByPhone(phone);
+
+        if (memoryCommand.kind === "remember") {
+          const key = `memo:${createHash("sha1").update(memoryCommand.value).digest("hex").slice(0, 10)}`;
+          await memory.preferences.set(user.id, key, memoryCommand.value);
+          return finish(
+            `✅ حفظت هاذي: «${memoryCommand.value}»\nباش نتفكرها في المحادثات الجاية. وإذا حبيت تنساها، قلّي «انسى ${memoryCommand.value.slice(0, 40)}».`,
+          );
+        }
+
+        if (memoryCommand.kind === "name") {
+          await memory.preferences.set(user.id, "profile:name", memoryCommand.value);
+          return finish(
+            `تشرّفت يا ${memoryCommand.value} 🙏 أنا صاحبك، وقت ما تحتاجني أنا هنا.`,
+          );
+        }
+
+        if (memoryCommand.kind === "show") {
+          const allPrefs = await memory.preferences.list(user.id);
+          const name = allPrefs.find((pref) => pref.key === "profile:name")?.value;
+          const memos = allPrefs.filter((pref) => pref.key.startsWith("memo:"));
+          const open = await memory.commitments.list(user.id, { status: "open" });
+          const lines = [
+            name ? `🙋 نعرفك: ${name}` : "",
+            memos.length > 0
+              ? `🧠 نتفكر عليك:\n${memos.map((pref, i) => `${i + 1}. ${pref.value}`).join("\n")}`
+              : "🧠 ما عنديش معلومات محفوظة عليك توة.",
+            open.length > 0
+              ? `📌 مهام مفتوحة:\n${open
+                  .slice(0, 8)
+                  .map(
+                    (task, i) =>
+                      `${i + 1}. ${task.title}${task.due_at ? ` — ${String(task.due_at).slice(0, 16).replace("T", " ")}` : ""}`,
+                  )
+                  .join("\n")}`
+              : "📌 ما فمّاش مهام مفتوحة.",
+          ].filter(Boolean);
+          return finish(lines.join("\n\n"));
+        }
+
+        if (memoryCommand.kind === "forget") {
+          const allPrefs = await memory.preferences.list(user.id);
+          const remembered = allPrefs.filter(
+            (pref) => pref.key.startsWith("memo:") || pref.key === "profile:name",
+          );
+          if (memoryCommand.query === null) {
+            if (remembered.length === 0) return finish("ما عنديش حاجة محفوظة باش ننساها.");
+            return finish(
+              `شنو تحب ننسى بالضبط؟ عندي محفوظ:\n${remembered.map((pref, i) => `${i + 1}. ${pref.value}`).join("\n")}\nقولّي «انسى ...» بالتفصيل، ولا «انسى كل شيء».`,
+            );
+          }
+          const matches =
+            memoryCommand.query === "all"
+              ? remembered
+              : remembered.filter((pref) =>
+                  pref.value.toLowerCase().includes(memoryCommand.query!.toLowerCase()),
+                );
+          if (matches.length === 0) {
+            return finish(
+              memoryCommand.query === "all"
+                ? "ما عنديش حاجة محفوظة باش ننساها."
+                : `ما لقيتش معلومة محفوظة فيها «${memoryCommand.query}».`,
+            );
+          }
+          for (const pref of matches) {
+            await memory.preferences.remove(user.id, pref.key);
+          }
+          // The old turns that mention it must go too, otherwise the model
+          // quotes back what the user just deleted.
+          await forgetDiscussLines(
+            phone,
+            memoryCommand.query === "all"
+              ? ["تذكر", "remember", "اسمي", "je m'appelle", "حفظت"]
+              : matches.map((pref) => pref.value),
+          ).catch(() => {});
+          return finish(
+            `✅ مسحت ${matches.length} معلومة: ${matches.map((pref) => `«${pref.value}»`).join("، ")}`,
+          );
+        }
+
+        // Pending task follow-up: works on the most recent task unless the
+        // user numbered one (same order as the tasks list).
+        const open = await memory.commitments.list(user.id, { status: "open" });
+        if (memoryCommand.all) {
+          // Explicit "احذفهم/فسخهم": every open task, and never a silent
+          // no-op pretending it was done.
+          await clearPendingReminder(phone).catch(() => {});
+          if (open.length === 0) return finish("ما فمّاش تذكيرات مفتوحة نحذفهم.");
+          for (const item of open) {
+            await memory.commitments.update(user.id, item.id, { status: "cancelled" });
+            await admin
+              .from("scheduled_jobs")
+              .update({ status: "cancelled", updated_at: new Date().toISOString() })
+              .eq("status", "pending")
+              .contains("payload", { commitment_id: item.id });
+          }
+          return finish(
+            `✅ حذفت ${open.length} تذكير: ${open.map((item) => `«${item.title}»`).join("، ")}`,
+          );
+        }
+        if (open.length === 0) return finish("ما عندك حتى مهمة مفتوحة توة.");
+        const task =
+          memoryCommand.index !== null
+            ? open[memoryCommand.index - 1]
+            : [...open].sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+        if (!task) {
+          return finish(
+            `ما لقيتش مهمة رقم ${memoryCommand.index}. عندك ${open.length} مهام مفتوحة، اكتب «مهامي» باش تشوفهم.`,
+          );
+        }
+
+        if (memoryCommand.action === "cancel" || memoryCommand.action === "done") {
+          await memory.commitments.update(user.id, task.id, {
+            status: memoryCommand.action === "cancel" ? "cancelled" : "completed",
+          });
+          await admin
+            .from("scheduled_jobs")
+            .update({ status: "cancelled", updated_at: new Date().toISOString() })
+            .eq("status", "pending")
+            .contains("payload", { commitment_id: task.id });
+          return finish(
+            memoryCommand.action === "cancel"
+              ? `✅ لغيت المهمة «${task.title}» وما عادش يجيك تذكيرها.`
+              : `✅ برافو، سجلت «${task.title}» كاملة وما عادش يجيك تذكيرها.`,
+          );
+        }
+
+        const minutes = memoryCommand.minutes ?? 10;
+        const due = new Date(Date.now() + minutes * 60_000).toISOString();
+        await memory.commitments.update(user.id, task.id, { due_at: due });
+        const { data: moved } = await admin
+          .from("scheduled_jobs")
+          .update({ run_at: due, status: "pending", updated_at: new Date().toISOString() })
+          .eq("status", "pending")
+          .contains("payload", { commitment_id: task.id })
+          .select("id");
+        if (!moved || moved.length === 0) {
+          await admin
+            .from("scheduled_jobs")
+            .insert({
+              user_id: user.id,
+              kind: "commitment_reminder",
+              run_at: due,
+              idempotency_key: `task-reminder:${task.id}:${due}`,
+              payload: { commitment_id: task.id, phone },
+            })
+            .select("id")
+            .maybeSingle();
+        }
+        return finish(
+          `⏰ أجلت «${task.title}» ${minutes} دقيقة، التذكير باش يجيك ${formatReminderTime(new Date(due))}.`,
+        );
+      }
+
+      // Editing a page the bot already published: same slug, KV overwrite,
+      // and only the latest page of THIS user (ownership is the filter).
+      const pageEdit = parsePageEditRequest(text);
+      if (pageEdit) {
+        const memory = createSupabaseMemoryService();
+        const user = await memory.accounts.getOrCreateByPhone(phone);
+        const last = await latestEditablePage(user.id);
+        if (!last) {
+          return finish("ما عندك حتى صفحة منشورة نعدّلها. اطلب صفحة جديدة أولاً 😎");
+        }
+        if (!last.html) {
+          return finish(
+            "الصفحة هذي منشورة قبل ما نفعّل التعديل، ما نجمش نبدّلها. اعمل وحدة جديدة و نعدّلها كيف تحب.",
+          );
+        }
+        try {
+          const generated = await generateReply({
+            model: GEMINI_MODELS.free,
+            systemPrompt:
+              "You revise an existing HTML page. Reply with ONE full HTML5 document only: inline CSS in <style>, optional inline JS in <script>, no external libraries, no markdown fences, no explanations. Apply the requested change and keep everything else intact.",
+            history: [],
+            userMessage: `الصفحة الحالية:\n${last.html}\n\nالتعديل المطلوب: ${pageEdit.instruction}`,
+            timeoutMs: 90_000,
+            maxOutputTokens: 8192,
+          });
+          const html = normalizeGeneratedHtml(generated.text);
+          if (html.length > 1_400_000) throw new Error("page too large");
+          const baseUrl = last.baseUrl ?? myPagesBaseUrl();
+          await publishPage({
+            html,
+            kind: "page",
+            slug: last.slug,
+            baseUrl,
+            fallbackBaseUrl: publicPagesBaseUrl(),
+          });
+          await trackPage({
+            userId: user.id,
+            slug: last.slug,
+            kind: "page",
+            title: last.title,
+            url: last.url,
+            html,
+            baseUrl,
+          });
+          return finish(`✅ عدّلت صفحتك:\n${last.url}\nالرابط نفسه ما تبدّلش.`);
+        } catch (error) {
+          logger.warn("whatsapp.page_edit_failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return finish("ما نجمتش نعدّل الصفحة توة 🙏 عاود بعد شوية.");
+        }
+      }
+
+      // Web page / dashboard requests: publish to the user's own Cloudflare
+      // URL and answer with the link. Code is NEVER pasted in the chat.
+      const webRequest = parseWebRequest(text);
+      if (webRequest) {
+        const memory = createSupabaseMemoryService();
+        const user = await memory.accounts.getOrCreateByPhone(phone);
+        const { data: identRow } = await admin
+          .from("account_identities")
+          .select("primary_code")
+          .eq("phone", phone)
+          .maybeSingle();
+        const accountCode =
+          (identRow as { primary_code?: string } | null)?.primary_code ?? user.id;
+        if (webRequest.kind === "dashboard") {
+          try {
+            const data = await gatherDashboardData({ phone, userId: user.id });
+            const slug = dashboardSlug(accountCode);
+            const published = await publishPage({
+              html: buildDashboardHtml(data),
+              kind: "dashboard",
+              slug,
+              // Private space first, public host as overflow.
+              baseUrl: myPagesBaseUrl(),
+              fallbackBaseUrl: publicPagesBaseUrl(),
+            });
+            await trackPage({
+              userId: user.id,
+              slug,
+              kind: "dashboard",
+              title: "Sahbi dashboard",
+              url: published.url,
+            });
+            return finish(
+              `📊 لوحتك الخاصة جاهزة:\n${published.url}\nالرابط خاص بيك أنت وحدك، ما تشاركوش مع غيرك.`,
+            );
+          } catch (error) {
+            logger.warn("whatsapp.dashboard_publish_failed", {
+              error: error instanceof Error ? error.message : String(error),
+            });
+            return finish("ما نجمتش نجدد اللوحة توة 🙏 عاود بعد شوية.");
+          }
+        }
+
+        try {
+          const generated = await generateReply({
+            model: GEMINI_MODELS.free,
+            systemPrompt:
+              "You build complete, self-contained HTML pages. Reply with ONE full HTML5 document only: inline CSS in <style>, optional inline JS in <script>, no external libraries, no markdown fences, no explanations. Mobile-first, accessible, in the user's language (Tunisian Arabic is fine for the text).",
+            history: [],
+            userMessage: `الطلب: ${webRequest.brief}`,
+            timeoutMs: 60_000,
+            // Whole page of HTML/CSS/JS: never cut it mid-tag.
+            maxOutputTokens: 8192,
+          });
+          const html = normalizeGeneratedHtml(generated.text);
+          if (html.length > 1_400_000) throw new Error("page too large");
+          const published = await publishPage({
+            html,
+            kind: "page",
+            accountCode,
+            // Every user page lives on my.sahbi.tn; agent. is overflow.
+            baseUrl: myPagesBaseUrl(),
+            fallbackBaseUrl: publicPagesBaseUrl(),
+          });
+          await trackPage({
+            userId: user.id,
+            slug: published.slug,
+            kind: "page",
+            title: pageTitle(webRequest.brief),
+            url: published.url,
+            html,
+            baseUrl: myPagesBaseUrl(),
+          });
+          return finish(
+            `✅ صفحتك جاهزة:\n${published.url}\nما نبعتلكش الكود هنا. حل الرابط، وإذا تحب نبدل حاجة قلّي شنوة.`,
+          );
+        } catch (error) {
+          logger.warn("whatsapp.page_publish_failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return finish("ما نجمتش ننشر الصفحة توة 🙏 عاود بعد شوية ولا بدّل الطلب.");
+        }
+      }
+
+      // Explicit web search requests: the OpenBot agent has the web-search
+      // tools, the fast path does not, so hand these messages to it.
+      if (/(ابحث|بحث|لوج|\bsearch\b|\bcherche\b|\brecherche\b)/i.test(text)) return null;
+
+      // Design requests: the OpenBot agent has the Canva tools (create,
+      // resize, export designs), the fast path does not.
+      if (/(صمم|تصميم|ديزاين|\bdesign\b|\bposter\b|\baffiche\b|\bflyer\b|\blogo\b)/i.test(text)) {
+        return null;
+      }
+
+      // Account details: answered deterministically, only on request.
+      if (/رصيد|كريدي|credits?|كودي|code d.?invit|تفاصيل حساب|mon compte/i.test(text)) {
+        const { data: ident } = await admin
+          .from("account_identities")
+          .select("account_id")
+          .eq("phone", phone)
+          .maybeSingle();
+        if (!ident) return null;
+        const { data: account } = await admin
+          .from("accounts")
+          .select("referral_code,credits")
+          .eq("id", ident.account_id)
+          .maybeSingle();
+        if (!account) return null;
+        const reply = `حسابك Sahbi جاهز:\n• الرصيد: *${account.credits} crédits*\n• كود الإحالة: ${account.referral_code}\n• الخطة: مجانية`;
+        return finish(reply);
+      }
+
+      // Link status: answered deterministically, only on request.
+      if (/(حالة الربط|مرتبط|ربط الواتساب|whatsapp.*li[ée]|link status)/i.test(text)) {
+        const { data: ident } = await admin
+          .from("account_identities")
+          .select("account_id")
+          .eq("phone", phone)
+          .maybeSingle();
+        if (!ident) {
+          return finish(
+            "رقمك مازال موش مربوط بحساب Sahbi. ابعثلي كود دعوة invite: SAHBI-XXXXXX ولا كود ref، ونربطك فوراً 😎",
+          );
+        }
+        const { data: account } = await admin
+          .from("accounts")
+          .select("referral_code,credits")
+          .eq("id", ident.account_id)
+          .maybeSingle();
+        return finish(
+          `✅ رقمك مربوط بحسابك Sahbi.\n• الرصيد: *${account?.credits ?? 0} crédits*\n• كود الإحالة: ${account?.referral_code ?? "—"}`,
+        );
+      }
+
+      // Open tasks: answered deterministically, only on request.
+      if (/(مهامي|تذكيراتي|قائمة المهام|mes tâches|mes taches|rappels)/i.test(text)) {
+        const { data: user } = await admin
+          .from("users")
+          .select("id")
+          .eq("phone", phone)
+          .maybeSingle();
+        if (!user) {
+          return finish("ما عندك حتى مهمة مسجلة حتى الآن. قلّي شنوة تحب نذكّرك بيه 😎");
+        }
+        const { data: rows } = await admin
+          .from("commitments")
+          .select("title,due_at")
+          .eq("user_id", user.id)
+          .eq("status", "open")
+          .order("due_at", { ascending: true })
+          .limit(5);
+        if (!rows || rows.length === 0) {
+          return finish("ما فمّاش مهام مفتوحة ✓");
+        }
+        const list = rows
+          .map(
+            (row, i) =>
+              `${i + 1}. ${row.title}${row.due_at ? ` — ${String(row.due_at).slice(0, 16).replace("T", " ")}` : ""}`,
+          )
+          .join("\n");
+        return finish(`مهامك المفتوحة:\n${list}`);
+      }
+
+      // Real email sending through the user's OWN connected mailbox.
+      // Preview + explicit "أكد" first (a pending approval row), then the
+      // actual Composio call: success is reported only from its result.
+      const emailAddress = /[\w.+-]+@[\w-]+\.[\w.]+/.exec(text)?.[0];
+      const wantsEmail = Boolean(
+        emailAddress && /(ارسل|ابعث|بعث|\bsend\b|\benvoie\b|\benvoyer\b)/i.test(text),
+      );
+      const emailConfirmation = /^(أكد|اكد|يكفي|موافق|send it|send|confirm)\s*[!.؟]*$/i.test(text.trim());
+      if (emailConfirmation) {
+        const memory = createSupabaseMemoryService();
+        const user = await memory.accounts.getOrCreateByPhone(phone);
+        const { data: approval } = await admin
+          .from("action_approvals")
+          .select("approval_id,action_payload")
+          .eq("user_id", user.id)
+          .eq("status", "pending")
+          .gt("expires_at", new Date().toISOString())
+          .order("created_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        const email = (approval?.action_payload ?? null) as
+          | { to?: string; subject?: string; body?: string }
+          | null;
+        if (approval && email?.to) {
+          await admin
+            .from("action_approvals")
+            .update({ status: "approved", resolved_at: new Date().toISOString() })
+            .eq("approval_id", approval.approval_id)
+            .eq("status", "pending");
+          try {
+            const result = await executeAppTool({
+              userId: user.id,
+              toolSlug: "GMAIL_SEND_EMAIL",
+              args: {
+                to: email.to,
+                subject: email.subject ?? "رسالة من Sahbi",
+                body: email.body ?? "",
+              },
+            });
+            const failed = appActionResultFailed(result);
+            if (failed) {
+              logger.warn("whatsapp.email_failed_result", {});
+              return finish(`❌ الإرسال ما نجحش لـ ${email.to}. عاود جرّب ولا اربط Gmail من جديد.`);
+            }
+            return finish(`✅ البريد اتبعت فعلياً لـ ${email.to}.`);
+          } catch (error) {
+            logger.warn("whatsapp.email_send_failed", {
+              error: error instanceof Error ? error.message : String(error),
+            });
+            return finish(`❌ ما نجحتش الإرسال: ${error instanceof Error ? error.message.slice(0, 160) : "خطأ غير معروف"}`);
+          }
+        }
+      }
+      if (wantsEmail && emailAddress) {
+        const memory = createSupabaseMemoryService();
+        const user = await memory.accounts.getOrCreateByPhone(phone);
+        let connected = false;
+        try {
+          const summary = await searchAppTools({
+            userId: user.id,
+            toolkit: "gmail",
+            query: "send email",
+          });
+          connected = summary.connections.some(
+            (item) => item.toolkit.toLowerCase() === "gmail" && item.active,
+          );
+        } catch (error) {
+          logger.warn("whatsapp.composio_check_failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+        if (!connected) {
+          try {
+            const link = await connectAppToolkit({ userId: user.id, toolkit: "gmail" });
+            return finish(
+              `باش نبعث بريد من حسابك، لازم تربط Gmail أولاً:\n${link}\nمن بعد ما تكمّل التصريح ارجع و اطلب الإرسال من جديد.`,
+            );
+          } catch {
+            return finish("ما نجمتش ننشئ رابط الربط توة 🙏 عاود بعد شوية.");
+          }
+        }
+        const body =
+          text
+            .replace(emailAddress, " ")
+            .replace(
+              /(ارسل|ابعث|بعث|انشر|رسالة|ايميل|بريد|\bmail\b|\bemail\b|\bsend\b|\benvoie\b|\benvoyer\b|فيها|فيه|للعنوان|إلى|الى|من فضلك|\bsvp\b|\bplease\b)/gi,
+              " ",
+            )
+            .replace(/\s+/g, " ")
+            .trim() || "test";
+        const subject = "رسالة من Sahbi";
+        await admin.from("action_approvals").insert({
+          user_id: user.id,
+          action_type: "send_message",
+          preview_summary: `Email to ${emailAddress}: ${body.slice(0, 80)}`,
+          expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
+          status: "pending",
+          action_payload: { to: emailAddress, subject, body },
+        });
+        return finish(
+          `📧 معاينة قبل الإرسال:\n• إلى: ${emailAddress}\n• الموضوع: ${subject}\n• النص: ${body}\n\nللتأكيد اكتب: «أكد»`,
+        );
+      }
+
+      // External app linking, PER USER through Composio. A short-lived
+      // pending marker per phone lets a bare "تم" resolve to the provider
+      // whose link was just sent: without it the model used to guess and
+      // claim success. Success is only ever reported from Composio's own
+      // connected-account status. The +35 bonus is granted once by the RPC.
+      const pending = await loadPendingIntegration(phone).catch(() => null);
+      let integRequest = parseIntegrationRequest(text);
+      if (!integRequest && pending) {
+        if (
+          isBareConfirmation(text) ||
+          /(تحقق|تأكد|expir|صلاحي|منته|session|وصل|كمّلت|كملت|done)/i.test(text)
+        ) {
+          integRequest = { provider: pending.provider, action: "confirm" };
+        } else if (/(اربط|رابط|link|connect|عاود)/i.test(text)) {
+          integRequest = { provider: pending.provider, action: "link" };
+        }
+      }
+      if (integRequest) {
+        const { provider, action } = integRequest;
+        const linkedRows = await listLinkedIntegrations(phone).catch(() => []);
+        const linked = linkedRows.find((row) => row.provider === provider);
+
+        if (action === "confirm") {
+          const res = await recordVerifiedIntegration({ phone, provider }).catch(() => ({
+            linked: false as const,
+            reason: "composio_unavailable" as const,
+          }));
+          if (res.linked) {
+            await clearPendingIntegration(phone).catch(() => {});
+            return finish(
+              res.newlyLinked
+                ? `✅ تأكدت من Composio: ${provider} مربوط بحسابك توة. علاوة الربط +35 تعطات مرة وحدة.`
+                : `✅ ${provider} مربوط بحسابك منذ ${res.createdAt.slice(0, 10)}. علاوة الربط تعطات قبل مرة وحدة.`,
+            );
+          }
+          if (res.reason === "expired") {
+            await clearPendingIntegration(phone).catch(() => {});
+            return finish(
+              `التفويض متاع ${provider} انتهى (expired) بلا ما تكمّل. اطلب رابط جديد: «اربط ${provider}» وكمّل التصريح بسرعة، الرابط صالح لدقائق فقط.`,
+            );
+          }
+          return finish(
+            res.reason === "not_connected"
+              ? `ما تأكدتش: ${provider} ما زال موش مربوط. يمكن ما كمّلتش التصريح، ولا الرابط انتهت صلاحيته. اطلب رابط جديد: «اربط ${provider}».`
+              : res.reason === "composio_unavailable"
+                ? `ما نجمتش نتحقق من Composio توة. عاود جرّب بعد شوية 🙏`
+                : `ما لقيتش حساب Sahbi مربوط بالرقم هذا. ابعث رسالة عادية أولاً ثم عاود: «اربط ${provider}».`,
+          );
+        }
+
+        if (linked) {
+          return finish(
+            `✅ ${provider} مربوط بحسابك منذ ${linked.createdAt.slice(0, 10)}. علاوة الربط تعطات قبل مرة وحدة.`,
+          );
+        }
+
+        try {
+          const memory = createSupabaseMemoryService();
+          const user = await memory.accounts.getOrCreateByPhone(phone);
+          const connectUrl = await connectAppToolkit({
+            userId: user.id,
+            toolkit: TOOLKIT_BY_PROVIDER[provider],
+          });
+          // Never show the third-party connect URL: a branded page on
+          // agent.sahbi.tn holds it as the button target.
+          const connectPageUrl = await publishConnectPage({
+            phone,
+            provider,
+            connectUrl,
+          });
+          await savePendingIntegration(phone, provider).catch(() => {});
+          return finish(
+            `باش نربط ${provider} بحسابك، افتح الرابط هذا واعمل التصريح:\n${connectPageUrl}\nالرابط صالح لدقائق فقط. من بعد ما تكمل، ارجع قلّي "تم" باش نتأكد ونعطيك علاوة الربط +35.`,
+          );
+        } catch {
+          return finish(
+            `ربط ${provider} ما هوش جاهز توة. عاود بعد شوية ولا اختار تطبيق آخر: ${INTEGRATION_PROVIDERS.join(", ")}.`,
+          );
+        }
+      }
+
+      // Linking words without a provider and without a pending link:
+      // answer deterministically instead of letting the model invent one.
+      if (mentionsLinking(text)) {
+        return finish(
+          `باش نربطلك تطبيق، قولي اسمه: ${INTEGRATION_PROVIDERS.join(", ")}.\nمثال: «اربط Canva». وأنا نتأكد من الحالة الحقيقية في Composio قبل ما نقلّك مربوط.`,
+        );
+      }
+
+      // Normal chat: compact per-user memory from the local discuss
+      // file, one short model call, no shared agent chat, no tool
+      // round-trips. The file is appended here; the database log is
+      // written by the webhook core (inbound) and sender (outbound).
+      const history = parseDiscussHistory(await loadDiscussTail(phone));
+      // Durable memory injected on every turn: saved preferences and
+      // pending tasks stay in context until the user closes them.
+      let memoryBlock = "";
+      try {
+        const memory = createSupabaseMemoryService();
+        const user = await memory.accounts.getOrCreateByPhone(phone);
+        const allPrefs = await memory.preferences.list(user.id);
+        const name = allPrefs.find((pref) => pref.key === "profile:name")?.value;
+        const memos = allPrefs.filter((pref) => pref.key.startsWith("memo:"));
+        const openTasks = await memory.commitments.list(user.id, { status: "open" });
+        const parts: string[] = [];
+        if (name) {
+          parts.push(`اسم المستخدم: ${name}. نادِه باسمه أحياناً بلطف، بلا إفراط.`);
+        }
+        if (memos.length > 0) {
+          parts.push(`ما تتفكر من المستخدم: ${memos.map((pref) => pref.value).join(" | ")}`);
+        }
+
+        if (openTasks.length > 0) {
+          parts.push(
+            `مهام مفتوحة (تابعها حتى تكمل ولا يلغيها المستخدم): ${openTasks
+              .slice(0, 6)
+              .map(
+                (task, i) =>
+                  `${i + 1}) ${task.title}${task.due_at ? ` (${String(task.due_at).slice(0, 16).replace("T", " ")})` : ""}`,
+              )
+              .join(" ; ")}`,
+          );
+        }
+        memoryBlock = parts.join("\n");
+      } catch {
+        memoryBlock = "";
+      }
+      const promptParts = [
+        "Tu es Sahbi, assistant tunisien amical sur WhatsApp.",
+        "Réponds dans la langue du message, en dialecte tunisien naturel" ,
+        "(ما...ش، موش، باش، قاعد، فمّة، شنوة) si l'utilisateur parle en darja,",
+        "sans mélange marocain/algérien/levantin ni tournures traduites.",
+        "Réponses directes, courtes et organisées. Zéro fait inventé : si une",
+        "info manque, dis-le clairement. Ne mentionne jamais le solde, le code",
+        "d'invitation ou le plan sauf si l'utilisateur demande ses détails.",
+        "Ne colle jamais un long code complet (HTML, CSS, script) dans WhatsApp :",
+        "donne l'essentiel ou un court extrait, et propose de continuer étape par étape.",
+        "Ne renvoie jamais l'utilisateur vers Canva ou un autre site pour faire le travail :",
+        "nous avons nos propres outils de création. S'il demande une image, demande-lui",
+        "simplement ce qu'il veut y voir. Ton direct et confiant, sans excuses répétées.",
+        "Ne prétends JAMAIS avoir envoyé un email ou exécuté une action externe sans outil réel :",
+        "si tu n'as pas l'outil, dis clairement que tu ne peux pas le faire d'ici.",
+        "N'affirme JAMAIS qu'un compte externe (Gmail, Canva, GitHub...) est lié ou ne",
+        "l'est pas : le système vérifie ça chez Composio, toi tu ne devines pas.",
+        "Respecte la mémoire durable ci-dessous et ne la contredis jamais. Si tu n'es",
+        "pas sûr d'un fait récent, dis-le au lieu d'inventer, et cite tes sources.",
+        "Si le message commence par «[تفريغ صوتي]»: résume en points, sors les",
+        "rendez-vous importants, et ne propose un rappel que s'il est clairement utile.",
+        "N'ajoute PAS de question de clôture à chaque réponse. Demande seulement",
+        "quand c'est indispensable pour avancer. Jamais deux fois de suite",
+        "«تحب نعاونك في حاجة أخرى؟» ni ses variantes: si le sujet est fini, termine",
+        "par une phrase courte et calme, ou rien du tout. Ne mets jamais la pression.",
+        "Tu ne connais que cet utilisateur et l'historique fourni ci-dessous.",
+      ];
+      if (memoryBlock) {
+        promptParts.push("Mémoire durable de cet utilisateur :", memoryBlock);
+      }
+      const systemPrompt = promptParts.join(" ");
+      const userMessage = quotedText
+        ? `[En réponse à : "${quotedText.slice(0, 500)}"]\n${text}`
+        : text;
+      const result = await generateReply({
+        model: GEMINI_MODELS.free,
+        systemPrompt,
+        history,
+        userMessage,
+        timeoutMs: 20_000,
+      });
+
+      // finish() may replace the answer with a published page link: return
+      // exactly what was decided, so the sender never publishes twice.
+      const finalReply = await finish(result.text);
+
+      // Bill the tokens on the same spine as the agent tools.
+      try {
+        const { data: ident } = await admin
+          .from("account_identities")
+          .select("primary_code")
+          .eq("phone", phone)
+          .maybeSingle();
+        if (ident?.primary_code && result.usage?.totalTokens) {
+          const store = await getAccountStore();
+          await store.recordUsage(
+            ident.primary_code,
+            result.usage.totalTokens,
+            "WhatsApp fast reply",
+          );
+        }
+      } catch {
+        // Billing must never block the reply.
+      }
+
+      return finalReply;
+    },
+    media: {
+      download: ({ mediaId }) =>
+        downloadMetaMedia({ mediaId, accessToken, apiVersion }),
+      transcribe: ({ bytes, mimeType }) =>
+        transcribeAudio({
+          base64: Buffer.from(bytes).toString("base64"),
+          mimeType,
+          model: GEMINI_MODELS.free,
+        }),
+      analyze: async ({ phone, bytes, mimeType, caption, filename }) => {
+        const lower = mimeType.toLowerCase();
+        const isText =
+          lower.startsWith("text/") || lower === "application/json" || lower === "application/csv";
+        const isPdf = lower === "application/pdf";
+        const isImage = lower.startsWith("image/");
+        if (!isText && !isPdf && !isImage) {
+          return `ما نجمش نقرا الملف «${filename ?? mimeType}» توة. نقرا PDF, JPG, PNG, TXT. حوّلو PDF ولا ابعت النص.`;
+        }
+
+        const prompt = [
+          caption
+            ? `المستخدم بعث الملف وكتب: ${caption}. ركّز على هذا الطلب قبل أي استخراج تلقائي.`
+            : "",
+          "اقرا الوثيقة بكل دقة.",
+          "الأولوية لما يطلبه المستخدم من الوثيقة (تلخيص، استخراج، جواب، مراجعة)، ثم زيد اقتراحا مفيدا قصيرا.",
+          "ما تعملش أي تذكير من تلقاء نفسك: التذكير يقترح فقط وينتظر موافقة المستخدم.",
+          "إذا كانت فاتورة (ماء، كهرباء، هاتف، إنترنت، فاتورة عميل): استخرج نوع الخدمة والمزوّد والمبلغ وآخر أجل للخلاص ورقم الفاتورة.",
+          "إذا كانت محاضرة أو ملاحظات: لخّصها في نقاط قصيرة واستخرج المواعيد المهمة.",
+          "جاوب بالدارجة التونسية، قصير ومنظم.",
+          'في آخر الرد أضف سطراً وحيداً JSON بالضبط بالشكل: {"kind":"bill|invoice|lecture|other","provider":null,"amount":null,"due_date":null}',
+          "استعمل null كي ما تلقاش القيمة، وما تخترعش أرقام ولا تواريخ.",
+        ]
+          .filter(Boolean)
+          .join("\n");
+
+        const raw = await analyzeDocument({
+          ...(isText
+            ? { text: Buffer.from(bytes).toString("utf8") }
+            : { base64: Buffer.from(bytes).toString("base64") }),
+          mimeType,
+          prompt,
+          model: GEMINI_MODELS.free,
+          timeoutMs: 60_000,
+        });
+
+        const match = /\{[\s\S]*\}\s*$/.exec(raw.trim());
+        interface BillMeta {
+          provider?: string | null;
+          amount?: number | null;
+          due_date?: string | null;
+        }
+        let meta: BillMeta | null = null;
+        if (match) {
+          try {
+            meta = JSON.parse(match[0]) as BillMeta;
+          } catch {
+            meta = null;
+          }
+        }
+        const human = (match ? raw.slice(0, match.index) : raw).trim();
+        const due = meta?.due_date ? new Date(`${meta.due_date}T09:00:00`) : null;
+        if (!due || Number.isNaN(due.getTime()) || due.getTime() < Date.now()) {
+          return human.length > 0 ? human : "ما لقيتش معلومات واضحة في الملف.";
+        }
+
+        // Offer the reminder, never create it automatically: the user
+        // decides. "نعم تذكير" creates it; otherwise the offer expires.
+        const now = Date.now();
+        const before = new Date(due.getTime() - 3 * 24 * 60 * 60 * 1000);
+        const when = before.getTime() > now ? before : new Date(now + 10 * 60 * 1000);
+        const amount =
+          typeof meta?.amount === "number" ? ` (${meta.amount} د)` : "";
+        const title = `فاتورة ${meta?.provider ?? "خدمة"}${amount}`.slice(0, 120);
+        // Never promise an offer that could not be stored.
+        let offered = true;
+        try {
+          await savePendingReminder(phone, { title, dueAt: when.toISOString() });
+        } catch {
+          offered = false;
+        }
+        if (!offered) return human;
+        return `${human}\n\n💡 إذا تحب، نجم نذكّرك ${
+          before.getTime() > now ? `قبل 3 أيام من ${meta?.due_date}` : "بعد شوية"
+        }. اكتب: نعم تذكير`;
+      },
+    },
+    agent,
+    // The agent may answer a design request with a direct export URL or a
+    // Canva design link: deliver a real WhatsApp image instead of a link.
+    deliverImageFromAnswer: async ({ phone, answer, since }) => {
+      const url = findImageUrl(answer);
+      if (url && isPublicHttpsUrl(url)) {
+        try {
+          const response = await fetch(url, {
+            signal: AbortSignal.timeout(30_000),
+            redirect: "error",
+          });
+          if (!response.ok) return false;
+          const length = Number(response.headers.get("content-length") ?? "0");
+          if (length > 5 * 1024 * 1024) return false;
+          const mimeType = (response.headers.get("content-type") ?? "").split(";")[0]?.trim() ?? "";
+          if (!mimeType.startsWith("image/")) return false;
+          const bytes = new Uint8Array(await response.arrayBuffer());
+          if (bytes.byteLength === 0 || bytes.byteLength > 5 * 1024 * 1024) return false;
+          const mediaId = await uploadMetaMedia({ bytes, mimeType }, meta);
+          await sendMetaImage({ to: phone, mediaId, caption: "هاك التصميم 😎" }, meta);
+          return true;
+        } catch (error) {
+          logger.warn("whatsapp.agent_image_delivery_failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+
+      // Local artifacts written by the agent (PNG, SVG, PDF...): send the
+      // real file, never just its name. Only fresh files inside the shared
+      // folder are eligible, so another user's file can never leak.
+      const refs = parseFileReferences(answer);
+      if (refs.length > 0) {
+        const env = getServerEnv();
+        const files = await resolveAgentFiles({
+          refs,
+          root: agentSharedDir(env[SERVER_ENV.openbotSharedDir]),
+          since,
+        }).catch(() => []);
+        let delivered = false;
+        for (const file of files) {
+          try {
+            const mediaId = await uploadMetaMedia(
+              { bytes: file.bytes, mimeType: file.mimeType },
+              meta,
+            );
+            if (file.isImage) {
+              await sendMetaImage({ to: phone, mediaId, caption: file.filename }, meta);
+            } else {
+              await sendMetaDocument(
+                { to: phone, mediaId, filename: file.filename },
+                meta,
+              );
+            }
+            delivered = true;
+          } catch (error) {
+            logger.warn("whatsapp.agent_file_send_failed", {
+              filename: file.filename,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
+        if (delivered) {
+          // The text answer still goes out: it explains the files.
+          return false;
+        }
+      }
+
+      // Canva designs are exported inside the USER's own Composio session
+      // by the agent tools. The old shared global Canva token is retired:
+      // never export one user's design with another user's account.
+      return false;
+    },
+    // The agent's long/code answers follow the same rule as the fast path.
+    deliverLongAnswer: async ({ phone, answer }) => {
+      if (!needsExternalPage(answer)) return false;
+      try {
+        const url = await publishTextPage(phone, answer);
+        await sendMetaText({ to: phone, text: `✅ هاك الصفحة كاملة:\n${url}` }, meta);
+      } catch (error) {
+        logger.warn("whatsapp.agent_long_answer_publish_failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        await sendMetaText(
+          { to: phone, text: "ما نجمتش ننشر الصفحة توة 🙏 عاود الطلب بعد شوية." },
+          meta,
+        ).catch(() => {});
+      }
+      // Either the link or the honest failure went out: never the long text.
+      return true;
+    },
+    rememberExchange: async ({ phone, userText, answer }) => {
+      await appendDiscussTurn(phone, "user", userText).catch(() => {});
+      await appendDiscussTurn(phone, "assistant", answer).catch(() => {});
+      await compactDiscussFile(phone).catch(() => {});
+    },
+    sender: {
+      // Last gate before WhatsApp: code or over-long text NEVER leaves as a
+      // message, whichever path produced it. It becomes a page + link.
+      send: async ({ to, text }) => {
+        let finalText = text;
+        if (needsExternalPage(text)) {
+          try {
+            finalText = `✅ هاك الصفحة كاملة:\n${await publishTextPage(to, text)}`;
+            logger.info("whatsapp.long_text_published", { length: text.length });
+          } catch (error) {
+            logger.warn("whatsapp.long_text_publish_failed", {
+              length: text.length,
+              error: error instanceof Error ? error.message : String(error),
+            });
+            finalText = "ما نجمتش ننشر الصفحة توة 🙏 عاود الطلب بعد شوية.";
+          }
+        }
+        const ids = await sendMetaText({ to, text: finalText }, meta);
+        const waMessageId = ids[0];
+        if (waMessageId) {
+          // Log our own replies by their Meta id so a later quoted reply
+          // ("répondre à") can be resolved back to this exact text.
+          try {
+            const memory = createSupabaseMemoryService();
+            const user = await memory.accounts.getOrCreateByPhone(to);
+            await getSupabaseAdmin()
+              .from("messages")
+              .upsert(
+                {
+                  user_id: user.id,
+                  wa_message_id: waMessageId,
+                  role: "assistant",
+                  content: finalText,
+                  model: "sahbi-webhook",
+                },
+                { onConflict: "wa_message_id", ignoreDuplicates: true },
+              );
+          } catch {
+            // Logging is best-effort; the reply already reached the user.
+          }
+        }
+      },
+      sendImage: async ({ to, bytes, mimeType, caption }) => {
+        const mediaId = await uploadMetaMedia({ bytes, mimeType }, meta);
+        await sendMetaImage({ to, mediaId, caption }, meta);
+      },
+      sendDocument: async ({ to, bytes, mimeType, filename, caption }) => {
+        const mediaId = await uploadMetaMedia({ bytes, mimeType }, meta);
+        await sendMetaDocument(
+          { to, mediaId, filename, ...(caption ? { caption } : {}) },
+          meta,
+        );
+      },
+      markRead: (messageId) => markMetaMessageRead(messageId, meta),
+      react: ({ to, messageId, emoji }) => sendMetaReaction({ to, messageId, emoji }, meta),
+      typing: async (messageId) => {
+        try {
+          await sendMetaTypingIndicator(messageId, meta);
+        } catch (error) {
+          logger.warn("whatsapp.typing_failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          // Fallback: at least show the read receipt.
+          await markMetaMessageRead(messageId, meta);
+        }
+      },
+    },
+    runInBackground: (work) => {
+      try {
+        waitUntil(work);
+      } catch {
+        // Local dev has no Vercel request context: keep the promise alive.
+        void work.catch(() => {});
+      }
+    },
+    logger,
+  });
+}

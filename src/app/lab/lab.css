@@ -1,0 +1,180 @@
+/*
+ * Design lab stylesheet (/lab).
+ *
+ * The retained landing-page concept is B (Sticker Pop). It owns its colour
+ * scope; components read `var(--...)`. ChatPhone is the one exception: it uses
+ * WhatsApp's own light/dark palette so the phone mock matches the real app.
+ *
+ * Animations are plain CSS keyframes (cheap, no JS) plus motion/react for the
+ * scroll and interaction choreography.
+ */
+
+/* ---------- Typography helpers (next/font variables from layout.tsx) ---------- */
+
+.sahbi-lab {
+  font-family: var(--font-lab-sans), ui-sans-serif, system-ui, sans-serif;
+  background: #06060a;
+  color: #f4f2ff;
+  -webkit-font-smoothing: antialiased;
+}
+
+.lab-display {
+  font-family: var(--font-lab-display), ui-sans-serif, system-ui, sans-serif;
+  font-variation-settings: "wdth" 100;
+  letter-spacing: -0.035em;
+}
+
+.lab-arabic {
+  font-family: var(--font-lab-arabic), ui-sans-serif, system-ui, sans-serif;
+}
+
+.sahbi-lab :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.sahbi-lab ::selection {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+/* ---------- Concept palettes ---------- */
+
+/* B | Sticker Pop: warm paper, ink outlines, WhatsApp green as the accent. */
+.lab-b {
+  --bg: #fff8ec;
+  --bg-2: #ffeccd;
+  --card: #ffffff;
+  --card-2: #fff2da;
+  --fg: #16130f;
+  --muted: #5d564a;
+  --faint: #8b8273;
+  --line: #16130f;
+  --accent: #00a884;
+  --accent-2: #2b4dff;
+  --accent-3: #ffc93c;
+  --highlight: #ffc93c;
+  --note-1: #ffc93c;
+  --note-2: #d9e3ff;
+  --note-3: #d9f5e6;
+  --on-accent: #ffffff;
+  --shadow: 8px 8px 0 0 #16130f;
+}
+
+/* Same concept, full dark interface | not just the phone mock. */
+.lab-b.is-dark {
+  --bg: #0b141a;
+  --bg-2: #101b21;
+  --card: #16242c;
+  --card-2: #1f2f38;
+  --fg: #e9edef;
+  --muted: #a9b7bd;
+  --faint: #8696a0;
+  --line: #e9edef;
+  --accent: #00a884;
+  --accent-2: #53bdeb;
+  --accent-3: #155e4d;
+  --highlight: rgb(0 168 132 / 0.22);
+  --note-1: #155e4d;
+  --note-2: #1c2c45;
+  --note-3: #204036;
+  --on-accent: #ffffff;
+  --shadow: 8px 8px 0 0 #e9edef;
+}
+
+/* ---------- Backdrops ---------- */
+
+.lab-dots {
+  background-image: radial-gradient(var(--line) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
+/* ---------- Keyframes ---------- */
+
+@keyframes lab-bob {
+  0%,
+  100% {
+    transform: translateY(0) rotate(var(--rot, 0deg));
+  }
+  50% {
+    transform: translateY(-10px) rotate(calc(var(--rot, 0deg) + 3deg));
+  }
+}
+
+@keyframes lab-marquee {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+/* ---------- Animation utilities ---------- */
+
+.lab-bob {
+  animation: lab-bob 5s ease-in-out infinite;
+}
+
+.lab-marquee {
+  display: flex;
+  width: max-content;
+  animation: lab-marquee var(--dur, 30s) linear infinite;
+  will-change: transform;
+}
+
+.lab-marquee-reverse {
+  animation-direction: reverse;
+}
+
+.lab-marquee-host:hover .lab-marquee {
+  animation-play-state: paused;
+}
+
+.lab-underline {
+  background-image: linear-gradient(currentColor, currentColor);
+  background-position: 0 100%;
+  background-repeat: no-repeat;
+  background-size: 0% 2px;
+  transition: background-size 260ms ease;
+}
+
+.lab-underline:hover,
+.lab-underline:focus-visible {
+  background-size: 100% 2px;
+}
+
+/*
+ * Hover motion: one shared easing for stickers, chips and gallery cards.
+ * `!important` is intentional: those elements carry an inline resting tilt,
+ * and hover should straighten and lift them.
+ */
+.lab-pop {
+  transition:
+    transform 320ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    box-shadow 320ms ease,
+    background-color 220ms ease,
+    border-color 220ms ease;
+  will-change: transform;
+}
+
+.lab-pop:hover,
+.lab-pop:focus-visible {
+  transform: translateY(-4px) rotate(0deg) scale(1.035) !important;
+}
+
+/* Reduced motion: keep the page readable, kill the loops. */
+@media (prefers-reduced-motion: reduce) {
+  .lab-bob,
+  .lab-marquee {
+    animation: none !important;
+  }
+
+  .lab-pop {
+    transition: none;
+  }
+
+  .lab-pop:hover {
+    transform: none !important;
+  }
+}

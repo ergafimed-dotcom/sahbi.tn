@@ -1,0 +1,151 @@
+/* Long-form content shared by the legal, docs and contact pages. */
+
+.legal-prose {
+  font-size: 0.98rem;
+}
+
+.legal-prose > * + * {
+  margin-top: 0.9rem;
+}
+
+.legal-prose h2 {
+  font-family: var(--font-lab-display), ui-sans-serif, system-ui, sans-serif;
+  font-size: 1.35rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  margin-top: 2.4rem;
+  padding-top: 1.6rem;
+  border-top: 2px solid color-mix(in srgb, var(--fg) 12%, transparent);
+}
+
+.legal-prose h2:first-child {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.legal-prose h3 {
+  font-family: var(--font-lab-display), ui-sans-serif, system-ui, sans-serif;
+  font-size: 1.05rem;
+  font-weight: 800;
+  margin-top: 1.5rem;
+}
+
+.legal-prose p,
+.legal-prose li {
+  line-height: 1.8;
+  color: color-mix(in srgb, var(--fg) 78%, transparent);
+}
+
+.legal-prose strong {
+  color: var(--fg);
+}
+
+.legal-prose ul,
+.legal-prose ol {
+  padding-inline-start: 1.3rem;
+}
+
+.legal-prose li {
+  list-style: disc;
+  margin: 0.35rem 0;
+}
+
+.legal-prose ol li {
+  list-style: decimal;
+}
+
+.legal-prose a {
+  color: var(--accent);
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+
+.legal-prose .note {
+  border: 2px dashed color-mix(in srgb, var(--fg) 35%, transparent);
+  border-radius: 1rem;
+  padding: 0.9rem 1rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: color-mix(in srgb, var(--fg) 60%, transparent);
+  background: var(--card);
+}
+
+.legal-prose .updated {
+  font-size: 0.75rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  color: color-mix(in srgb, var(--fg) 45%, transparent);
+}
+
+.legal-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1.2rem 0;
+  font-size: 0.9rem;
+}
+
+.legal-prose th,
+.legal-prose td {
+  text-align: start;
+  padding: 0.55rem 0.7rem;
+  border-bottom: 1px solid color-mix(in srgb, var(--fg) 12%, transparent);
+  vertical-align: top;
+}
+
+.legal-prose th {
+  width: 42%;
+  font-weight: 800;
+  color: var(--fg);
+}
+
+.legal-prose code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.85em;
+  border: 1px solid color-mix(in srgb, var(--fg) 20%, transparent);
+  border-radius: 0.35rem;
+  padding: 0.1rem 0.3rem;
+}
+
+.legal-grid {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+  margin-top: 1.4rem;
+}
+
+.legal-card {
+  display: block;
+  border: 3px solid var(--fg);
+  border-radius: 1.25rem;
+  background: var(--card);
+  padding: 1.1rem 1.2rem;
+  box-shadow: 5px 5px 0 0 var(--fg);
+  text-decoration: none;
+  color: var(--fg);
+  transition: transform 160ms ease, background-color 160ms ease;
+}
+
+.legal-card:hover {
+  transform: translate(-2px, -2px);
+  background: var(--card-2);
+  color: var(--fg);
+}
+
+.legal-card strong {
+  display: block;
+  font-family: var(--font-lab-display), ui-sans-serif, system-ui, sans-serif;
+  font-size: 1rem;
+  font-weight: 800;
+}
+
+.legal-card span {
+  display: block;
+  margin-top: 0.35rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  line-height: 1.5;
+  color: color-mix(in srgb, var(--fg) 60%, transparent);
+}

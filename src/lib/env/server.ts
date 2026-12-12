@@ -1,0 +1,78 @@
+/**
+ * Server environment parsing. Lazy + cached so a missing variable never breaks
+ * `next build`; it fails at request time with a structured AppError instead.
+ */
+
+import { AppError } from "@/lib/contracts/errors";
+import { ENV_DEFAULTS, SERVER_ENV } from "@/lib/contracts/env";
+import { z } from "zod";
+
+const nonEmpty = z.string().trim().min(1);
+/** Optional variable where an empty string means "not set". */
+const optionalNonEmpty = z.preprocess(
+  (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+  nonEmpty.optional(),
+);
+
+const serverEnvSchema = z.object({
+  [SERVER_ENV.supabaseUrl]: nonEmpty,
+  [SERVER_ENV.supabaseServiceRoleKey]: nonEmpty,
+  [SERVER_ENV.geminiApiKey]: nonEmpty,
+  [SERVER_ENV.geminiBaseUrl]: nonEmpty.default(ENV_DEFAULTS.geminiBaseUrl),
+  [SERVER_ENV.sahbiMcpSecret]: optionalNonEmpty,
+  [SERVER_ENV.openbotLocalUrl]: optionalNonEmpty,
+  [SERVER_ENV.openbotLocalToken]: optionalNonEmpty,
+  [SERVER_ENV.openbotAgentId]: optionalNonEmpty,
+  [SERVER_ENV.openbotSharedDir]: optionalNonEmpty,
+  [SERVER_ENV.cronSecret]: optionalNonEmpty,
+  [SERVER_ENV.whatsappVerifyToken]: optionalNonEmpty,
+  [SERVER_ENV.whatsappAppSecret]: optionalNonEmpty,
+  [SERVER_ENV.whatsappAccessToken]: optionalNonEmpty,
+  [SERVER_ENV.whatsappPhoneNumberId]: optionalNonEmpty,
+  [SERVER_ENV.whatsappApiVersion]: nonEmpty.default(ENV_DEFAULTS.whatsappApiVersion),
+  [SERVER_ENV.canvaClientId]: optionalNonEmpty,
+  [SERVER_ENV.canvaClientSecret]: optionalNonEmpty,
+  [SERVER_ENV.canvaRedirectUri]: optionalNonEmpty,
+  [SERVER_ENV.composioApiKey]: optionalNonEmpty,
+  [SERVER_ENV.exaApiKey]: optionalNonEmpty,
+  [SERVER_ENV.tavilyApiKey]: optionalNonEmpty,
+  [SERVER_ENV.sahbiPagesBaseUrl]: optionalNonEmpty,
+  [SERVER_ENV.sahbiMyBaseUrl]: optionalNonEmpty,
+  [SERVER_ENV.sahbiPagesAdminSecret]: optionalNonEmpty,
+});
+
+export type ServerEnv = z.infer<typeof serverEnvSchema>;
+
+let cached: ServerEnv | null = null;
+
+export function getServerEnv(): ServerEnv {
+  if (cached) return cached;
+  const parsed = serverEnvSchema.safeParse(process.env);
+  if (!parsed.success) {
+    const variables = [...new Set(parsed.error.issues.map((issue) => issue.path.join(".")))];
+    throw new AppError("ENV_MISSING", "Server environment is missing required variables.", {
+      context: { variables },
+    });
+  }
+  cached = parsed.data;
+  return cached;
+}
+
+export function tryGetServerEnv():
+  | { ok: true; env: ServerEnv }
+  | { ok: false; missing: string[] } {
+  try {
+    return { ok: true, env: getServerEnv() };
+  } catch (error) {
+    const variables =
+      error instanceof AppError && Array.isArray(error.context.variables)
+        ? (error.context.variables as string[])
+        : [];
+    return { ok: false, missing: variables };
+  }
+}
+
+/** Test helper only. */
+export function resetServerEnvCacheForTests(): void {
+  cached = null;
+}

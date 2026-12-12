@@ -1,0 +1,165 @@
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  dashboardSlug,
+  deletePublishedPages,
+  publishPage,
+  publishRedirect,
+} from "../publisher";
+
+function okFetch() {
+  return vi.fn(
+    async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
+  ) as unknown as typeof fetch;
+}
+
+describe("publishPage", () => {
+  it("posts the page to the worker and returns its URL", async () => {
+    const fetchImpl = okFetch();
+    const out = await publishPage({
+      html: "<!doctype html><html></html>",
+      kind: "page",
+      baseUrl: "https://sahbi.tn/cloud/",
+      secret: "s3cret",
+      fetchImpl,
+    });
+
+    expect(out.url).toMatch(/^https:\/\/sahbi\.tn\/cloud\/[a-f0-9]{32}$/);
+    const call = (fetchImpl as unknown as { mock: { calls: unknown[][] } }).mock.calls[0]!;
+    const [url, init] = call;
+    expect(String(url)).toBe("https://sahbi.tn/cloud/_publish");
+    expect((init as RequestInit).headers).toMatchObject({ "x-pages-secret": "s3cret" });
+    const body = JSON.parse(String((init as RequestInit).body)) as {
+      kind: string;
+      html: string;
+    };
+    expect(body.kind).toBe("page");
+    expect(body.html).toContain("<html>");
+  });
+
+  it("retries on the fallback host when the first publish fails", async () => {
+    const urls: string[] = [];
+    const fetchImpl = vi.fn(async (url: string) => {
+      urls.push(String(url));
+      return urls.length === 1
+        ? new Response("busy", { status: 503 })
+        : new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const out = await publishPage({
+      html: "<html></html>",
+      kind: "page",
+      baseUrl: "https://agent.sahbi.tn/cloud",
+      fallbackBaseUrl: "https://my.sahbi.tn/cloud",
+      secret: "s",
+      fetchImpl,
+    });
+
+    expect(out.url.startsWith("https://my.sahbi.tn/cloud/")).toBe(true);
+    expect(urls).toEqual([
+      "https://agent.sahbi.tn/cloud/_publish",
+      "https://my.sahbi.tn/cloud/_publish",
+    ]);
+  });
+
+  it("reuses an explicit dashboard slug", async () => {
+    const out = await publishPage({
+      html: "<html></html>",
+      kind: "dashboard",
+      slug: "a".repeat(48),
+      baseUrl: "https://sahbi.tn/cloud",
+      secret: "s",
+      fetchImpl: okFetch(),
+    });
+    expect(out.url).toBe(`https://sahbi.tn/cloud/${"a".repeat(48)}`);
+  });
+
+  it("fails loudly when the worker rejects the publish", async () => {
+    const fetchImpl = vi.fn(
+      async () => new Response("nope", { status: 401 }),
+    ) as unknown as typeof fetch;
+    await expect(
+      publishPage({
+        html: "<html></html>",
+        kind: "page",
+        baseUrl: "https://sahbi.tn/cloud",
+        secret: "bad",
+        fetchImpl,
+      }),
+    ).rejects.toThrow(/401/);
+  });
+
+  it("requires the admin secret", async () => {
+    await expect(
+      publishPage({
+        html: "<html></html>",
+        kind: "page",
+        baseUrl: "https://sahbi.tn/cloud",
+        secret: "",
+        fetchImpl: okFetch(),
+      }),
+    ).rejects.toThrow(/ADMIN_SECRET/);
+  });
+});
+
+describe("slug separation", () => {
+  it("never shares a prefix with the private dashboard link", async () => {
+    const out = await publishPage({
+      html: "<html></html>",
+      kind: "page",
+      accountCode: "CONNECT:abc123",
+      baseUrl: "https://my.sahbi.tn/cloud",
+      secret: "s",
+      fetchImpl: okFetch(),
+    });
+    const dashboard = dashboardSlug("CONNECT:abc123", "s");
+    expect(out.slug.slice(0, 40)).not.toBe(dashboard.slice(0, 40));
+  });
+});
+
+describe("deletePublishedPages", () => {
+  it("deletes only valid slugs through the admin endpoint", async () => {
+    const fetchImpl = okFetch();
+    const count = await deletePublishedPages(["a".repeat(32), "not-a-slug"], {
+      baseUrl: "https://my.sahbi.tn/cloud",
+      secret: "s",
+      fetchImpl,
+    });
+    expect(count).toBe(1);
+    const call = (fetchImpl as unknown as { mock: { calls: unknown[][] } }).mock.calls[0]!;
+    expect(String(call[0])).toBe("https://my.sahbi.tn/cloud/_delete");
+    expect(JSON.parse(String((call[1] as RequestInit).body))).toEqual({
+      slugs: ["a".repeat(32)],
+    });
+  });
+});
+
+describe("publishRedirect", () => {
+  it("hides a third-party URL behind our domain", async () => {
+    const fetchImpl = okFetch();
+    const out = await publishRedirect({
+      targetUrl: "https://connect.composio.dev/link/ln_1",
+      baseUrl: "https://sahbi.tn/cloud",
+      secret: "s",
+      fetchImpl,
+    });
+    expect(out.url).toMatch(/^https:\/\/sahbi\.tn\/cloud\/[a-f0-9]{32}$/);
+    const call = (fetchImpl as unknown as { mock: { calls: unknown[][] } }).mock.calls[0]!;
+    const body = JSON.parse(String((call[1] as RequestInit).body)) as {
+      redirect: string;
+      html?: string;
+    };
+    expect(body.redirect).toBe("https://connect.composio.dev/link/ln_1");
+    expect(body.html).toBeUndefined();
+  });
+});
+
+describe("dashboardSlug", () => {
+  it("is stable per user, unguessable, and different across users", () => {
+    const a = dashboardSlug("user-a", "secret");
+    expect(a).toBe(dashboardSlug("user-a", "secret"));
+    expect(a).toMatch(/^[a-f0-9]{48}$/);
+    expect(a).not.toBe(dashboardSlug("user-b", "secret"));
+    expect(a).not.toBe(dashboardSlug("user-a", "other-secret"));
+  });
+});

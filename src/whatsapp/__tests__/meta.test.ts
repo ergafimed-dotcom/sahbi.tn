@@ -1,0 +1,275 @@
+import { createHmac } from "node:crypto";
+
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  chunkMetaText,
+  markMetaMessageRead,
+  parseMetaMessages,
+  parseMetaTextMessages,
+  sendMetaImage,
+  sendMetaReaction,
+  sendMetaText,
+  sendMetaTypingIndicator,
+  uploadMetaMedia,
+  verifyMetaSignature,
+} from "@/whatsapp/meta";
+
+function signature(body: string, secret: string): string {
+  return `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
+}
+
+describe("Meta signature", () => {
+  it("accepts the matching sha256 signature", () => {
+    const body = '{"hello":"world"}';
+    expect(verifyMetaSignature(body, signature(body, "s3cret"), "s3cret")).toBe(true);
+  });
+
+  it("rejects a wrong, malformed or missing signature", () => {
+    const body = "{}";
+    expect(verifyMetaSignature(body, signature(body, "other"), "s3cret")).toBe(false);
+    expect(verifyMetaSignature(body, "sha256=abc", "s3cret")).toBe(false);
+    expect(verifyMetaSignature(body, null, "s3cret")).toBe(false);
+  });
+});
+
+describe("Meta parsing", () => {
+  const payload = {
+    entry: [
+      {
+        changes: [
+          {
+            value: {
+              messages: [
+                { id: "wamid.1", from: "21628287799", type: "text", text: { body: "Ahla" }, timestamp: "1790000000" },
+                { id: "wamid.2", from: "21628287799", type: "image", image: { id: "x" } },
+              ],
+              statuses: [{ id: "wamid.0", status: "read" }],
+            },
+          },
+        ],
+      },
+    ],
+  };
+
+  it("extracts text messages and ignores statuses/non-text", () => {
+    const messages = parseMetaTextMessages(payload);
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({ messageId: "wamid.1", from: "21628287799", text: "Ahla" });
+  });
+
+  it("extracts audio messages with their media id", () => {
+    const messages = parseMetaMessages({
+      entry: [
+        {
+          changes: [
+            {
+              value: {
+                messages: [
+                  {
+                    id: "wamid.a",
+                    from: "21628287799",
+                    type: "audio",
+                    audio: { id: "media-1", mime_type: "audio/ogg" },
+                    timestamp: "1790000000",
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    });
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({
+      kind: "audio",
+      messageId: "wamid.a",
+      mediaId: "media-1",
+      mimeType: "audio/ogg",
+    });
+  });
+
+  it("extracts image and document messages with caption and filename", () => {
+    const messages = parseMetaMessages({
+      entry: [
+        {
+          changes: [
+            {
+              value: {
+                messages: [
+                  {
+                    id: "wamid.img",
+                    from: "21628287799",
+                    type: "image",
+                    image: { id: "media-img", mime_type: "image/jpeg", caption: "فاتورة الماء" },
+                    timestamp: "1790000000",
+                  },
+                  {
+                    id: "wamid.doc",
+                    from: "21628287799",
+                    type: "document",
+                    document: {
+                      id: "media-doc",
+                      mime_type: "application/pdf",
+                      filename: "facture.pdf",
+                    },
+                    timestamp: "1790000001",
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    });
+    expect(messages).toHaveLength(2);
+    expect(messages[0]).toMatchObject({
+      kind: "image",
+      mediaId: "media-img",
+      mimeType: "image/jpeg",
+      caption: "فاتورة الماء",
+    });
+    expect(messages[1]).toMatchObject({
+      kind: "document",
+      mediaId: "media-doc",
+      mimeType: "application/pdf",
+      filename: "facture.pdf",
+    });
+  });
+
+  it("never throws on malformed payloads", () => {
+    expect(parseMetaTextMessages(null)).toEqual([]);
+    expect(parseMetaTextMessages({ entry: "nope" })).toEqual([]);
+    expect(parseMetaTextMessages({ entry: [{ changes: [{ value: { messages: [{}] } }] }] })).toEqual([]);
+  });
+});
+
+describe("Meta chunking", () => {
+  it("splits long text and keeps every character", () => {
+    const text = "a".repeat(5000);
+    const chunks = chunkMetaText(text, 4096);
+    expect(chunks).toHaveLength(2);
+    expect(chunks.join("")).toBe(text);
+  });
+
+  it("does not split an emoji in half", () => {
+    const chunks = chunkMetaText("😀😀😀", 2);
+    expect(chunks).toEqual(["😀😀", "😀"]);
+  });
+});
+
+describe("Meta sending", () => {
+  it("posts each chunk with the bearer token", async () => {
+    const fetchImpl = vi.fn(async () => new Response("{}", { status: 200 }));
+    await sendMetaText(
+      { to: "+21628287799", text: "a".repeat(4097) },
+      { accessToken: "t", phoneNumberId: "123", apiVersion: "v21.0", fetchImpl: fetchImpl as unknown as typeof fetch },
+    );
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    const first = fetchImpl.mock.calls[0] as unknown[];
+    expect(String(first[0])).toBe("https://graph.facebook.com/v21.0/123/messages");
+  });
+
+  it("uploads media bytes and returns the media id", async () => {
+    const fetchImpl = vi.fn(
+      async () => new Response(JSON.stringify({ id: "media-9" }), { status: 200 }),
+    );
+    const id = await uploadMetaMedia(
+      { bytes: new Uint8Array([1, 2]), mimeType: "image/jpeg" },
+      {
+        accessToken: "t",
+        phoneNumberId: "123",
+        apiVersion: "v21.0",
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      },
+    );
+
+    expect(id).toBe("media-9");
+    const [url, init] = fetchImpl.mock.calls[0] as unknown[];
+    expect(String(url)).toBe("https://graph.facebook.com/v21.0/123/media");
+    expect((init as RequestInit).method).toBe("POST");
+    expect((init as RequestInit).body).toBeInstanceOf(FormData);
+  });
+
+  it("sends an image by media id", async () => {
+    const fetchImpl = vi.fn(async () => new Response("{}", { status: 200 }));
+    await sendMetaImage(
+      { to: "+21628287799", mediaId: "media-9", caption: "هاك الصورة" },
+      {
+        accessToken: "t",
+        phoneNumberId: "123",
+        apiVersion: "v21.0",
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      },
+    );
+    const init = (fetchImpl.mock.calls[0] as unknown[])[1] as RequestInit;
+    expect(JSON.parse(String(init.body))).toEqual({
+      messaging_product: "whatsapp",
+      recipient_type: "individual",
+      to: "+21628287799",
+      type: "image",
+      image: { id: "media-9", caption: "هاك الصورة" },
+    });
+  });
+
+  it("reacts to a message with one emoji", async () => {
+    const fetchImpl = vi.fn(async () => new Response("{}", { status: 200 }));
+    await sendMetaReaction(
+      { to: "+21628287799", messageId: "wamid.1", emoji: "🔍" },
+      { accessToken: "t", phoneNumberId: "123", apiVersion: "v25.0", fetchImpl: fetchImpl as unknown as typeof fetch },
+    );
+    const init = (fetchImpl.mock.calls[0] as unknown[])[1] as RequestInit;
+    expect(JSON.parse(String(init.body))).toEqual({
+      messaging_product: "whatsapp",
+      recipient_type: "individual",
+      to: "+21628287799",
+      type: "reaction",
+      reaction: { message_id: "wamid.1", emoji: "🔍" },
+    });
+  });
+
+  it("marks a message as read", async () => {    const fetchImpl = vi.fn(async () => new Response("{}", { status: 200 }));
+    await markMetaMessageRead("wamid.1", {
+      accessToken: "t",
+      phoneNumberId: "123",
+      apiVersion: "v21.0",
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    const init = (fetchImpl.mock.calls[0] as unknown[])[1] as RequestInit;
+    expect(JSON.parse(String(init.body))).toEqual({
+      messaging_product: "whatsapp",
+      status: "read",
+      message_id: "wamid.1",
+    });
+  });
+
+  it("sends the read + typing indicator", async () => {
+    const fetchImpl = vi.fn(async () => new Response("{}", { status: 200 }));
+    await sendMetaTypingIndicator("wamid.1", {
+      accessToken: "t",
+      phoneNumberId: "123",
+      apiVersion: "v25.0",
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    const init = (fetchImpl.mock.calls[0] as unknown[])[1] as RequestInit;
+    expect(JSON.parse(String(init.body))).toEqual({
+      messaging_product: "whatsapp",
+      status: "read",
+      message_id: "wamid.1",
+      typing_indicator: { type: "text" },
+    });
+    expect(String((fetchImpl.mock.calls[0] as unknown[])[0])).toBe(
+      "https://graph.facebook.com/v25.0/123/messages",
+    );
+  });
+
+  it("throws on a Meta error", async () => {
+    const fetchImpl = vi.fn(async () => new Response("bad", { status: 400 }));
+    await expect(
+      sendMetaText(
+        { to: "+21628287799", text: "hi" },
+        { accessToken: "t", phoneNumberId: "123", apiVersion: "v21.0", fetchImpl: fetchImpl as unknown as typeof fetch },
+      ),
+    ).rejects.toThrow(/400/);
+  });
+});
