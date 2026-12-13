@@ -221,7 +221,8 @@ export function AccountDashboard({ whatsappNumber }: { whatsappNumber: string | 
           <div className="mt-10">
             <h1 className="lab-display text-4xl font-extrabold sm:text-5xl">Mon compte.</h1>
             <p className="mt-2 text-sm font-bold text-[var(--fg)]/60">
-              200 crédits à l’ouverture · +35 par identité vérifiée · +75 par filleul vérifié
+              120 crédits à l’ouverture · +25 par filleul vérifié (4 max) · +35 par identité liée
+              (Pro)
             </p>
           </div>
 
@@ -373,7 +374,7 @@ export function AccountDashboard({ whatsappNumber }: { whatsappNumber: string | 
                   <h2 className="lab-display text-xl font-extrabold">Inviter et gagner</h2>
                   <p className="mt-2 text-[10px] font-bold leading-relaxed text-[var(--fg)]/45">
                     Partage ton lien : chaque personne qui ouvre un compte avec ton code te
-                    rapporte +75 crédits après vérification de son WhatsApp.
+                    rapporte +25 crédits après vérification de son WhatsApp, jusqu’à 4 amis.
                   </p>
                   <div className="mt-4 rounded-2xl border-2 border-dashed border-[var(--fg)]/30 p-3">
                     <Eyebrow>Ton code d’invitation</Eyebrow>
@@ -418,7 +419,9 @@ export function AccountDashboard({ whatsappNumber }: { whatsappNumber: string | 
                               >
                                 {item.status === "qualified"
                                   ? `+${item.amount} validés`
-                                  : `+${item.amount} en attente`}
+                                  : item.status === "capped"
+                                    ? "plafond atteint"
+                                    : `+${item.amount} en attente`}
                               </span>
                               <span className="text-[var(--fg)]/35">
                                 {new Date(item.createdAt).toLocaleDateString("fr-FR")}
@@ -428,7 +431,7 @@ export function AccountDashboard({ whatsappNumber }: { whatsappNumber: string | 
                         </ul>
                         {referrals.some((item) => item.status === "pending") ? (
                           <p className="mt-2 text-[9px] font-bold leading-relaxed text-[var(--fg)]/40">
-                            +75 en attente : ton filleul doit vérifier son WhatsApp avec Sahbi.
+                            +25 en attente : ton filleul doit vérifier son WhatsApp avec Sahbi.
                           </p>
                         ) : null}
                       </div>
@@ -438,8 +441,8 @@ export function AccountDashboard({ whatsappNumber }: { whatsappNumber: string | 
                   <div className="mt-5 border-t-2 border-dashed border-[var(--fg)]/15 pt-4">
                     <Eyebrow>Identités vérifiées</Eyebrow>
                     <p className="mt-2 text-[10px] font-bold leading-relaxed text-[var(--fg)]/45">
-                      Ton numéro WhatsApp est vérifié automatiquement quand tu écris à Sahbi :
-                      +35 crédits une seule fois.
+                      Ton numéro WhatsApp est vérifié automatiquement quand tu écris à Sahbi.
+                      La prime +35 est réservée aux plans Pro et Studio Pro.
                     </p>
                     {!hasVerifiedWhatsApp ? (
                       <div className="mt-3 rounded-2xl border-2 border-dashed border-[var(--fg)]/25 p-3">
@@ -466,8 +469,8 @@ export function AccountDashboard({ whatsappNumber }: { whatsappNumber: string | 
                           </button>
                         </div>
                         <p className="mt-2 text-[9px] font-bold leading-relaxed text-[var(--fg)]/40">
-                          Envoie ce message à Sahbi sur WhatsApp : ton numéro sera lié et +35
-                          crédits ajoutés une seule fois.
+                          Envoie ce message à Sahbi sur WhatsApp : ton numéro sera lié. La prime
+                          +35 est réservée aux plans Pro et Studio Pro.
                         </p>
                       </div>
                     ) : null}

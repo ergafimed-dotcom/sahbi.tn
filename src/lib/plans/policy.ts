@@ -1,0 +1,100 @@
+/**
+ * Feature policy: what a plan may use, and what a turn needs before it runs.
+ *
+ * The matrix is intentionally small and explicit. Free keeps the conversational
+ * core (chat, reminders, simple tasks, notes, quick help, page publishing);
+ * media generation, deep web search, account linking and extra sessions are
+ * paid perks. Pure: no env, no server import, unit tested.
+ */
+
+import type { AccountPlan } from "@/lib/contracts/plans";
+
+export const PLAN_FEATURES = [
+  "chat",
+  "reminders",
+  "tasks",
+  "notes",
+  "quick-help",
+  "page-publish",
+  "image",
+  "video",
+  "deep-search",
+  "account-linking",
+  "extra-session",
+] as const;
+
+export type PlanFeature = (typeof PLAN_FEATURES)[number];
+
+/** Features included in Free (everything else needs Pro or Studio Pro). */
+export const FREE_FEATURES: readonly PlanFeature[] = [
+  "chat",
+  "reminders",
+  "tasks",
+  "notes",
+  "quick-help",
+  "page-publish",
+];
+
+export const FEATURE_LABELS: Record<PlanFeature, { fr: string; ar: string }> = {
+  chat: { fr: "la conversation", ar: "المحادثة" },
+  reminders: { fr: "les rappels", ar: "التذكيرات" },
+  tasks: { fr: "les tâches", ar: "المهام" },
+  notes: { fr: "les notes", ar: "الملاحظات" },
+  "quick-help": { fr: "l’aide rapide", ar: "المساعدة السريعة" },
+  "page-publish": { fr: "les pages", ar: "الصفحات" },
+  image: { fr: "les images", ar: "الصور" },
+  video: { fr: "la vidéo", ar: "الفيديو" },
+  "deep-search": { fr: "la recherche approfondie", ar: "البحث العميق" },
+  "account-linking": { fr: "la connexion de comptes", ar: "ربط الحسابات" },
+  "extra-session": { fr: "les sessions supplémentaires", ar: "الجلسات الإضافية" },
+};
+
+export function canUseFeature(plan: AccountPlan, feature: PlanFeature): boolean {
+  if (plan === "free") return FREE_FEATURES.includes(feature);
+  // Pro and Studio Pro unlock every feature; Studio Pro only raises limits.
+  return true;
+}
+
+/** Brain tools that belong to a gated feature (null = always allowed). */
+export function featureForTool(toolName: string): PlanFeature | null {
+  switch (toolName) {
+    case "sahbi_web_search":
+    case "sahbi_web_extract":
+      return "deep-search";
+    case "sahbi_app_connect":
+    case "sahbi_app_list_tools":
+    case "sahbi_app_execute":
+    case "sahbi_app_status":
+      return "account-linking";
+    default:
+      return null;
+  }
+}
+
+export function canUseTool(plan: AccountPlan, toolName: string): boolean {
+  const feature = featureForTool(toolName);
+  return feature === null ? true : canUseFeature(plan, feature);
+}
+
+export interface PlanContext {
+  plan: AccountPlan;
+  credits: number;
+}
+
+export function hasCredits(context: PlanContext): boolean {
+  return context.credits > 0;
+}
+
+export function isLowOnCredits(context: PlanContext, threshold = 10): boolean {
+  return context.credits > 0 && context.credits <= threshold;
+}
+
+/** Fills `{name}` placeholders and leaves unknown ones untouched. */
+export function fillTemplate(
+  template: string,
+  values: Record<string, string | number>,
+): string {
+  return template.replace(/\{(\w+)\}/g, (match, key: string) =>
+    key in values ? String(values[key]) : match,
+  );
+}

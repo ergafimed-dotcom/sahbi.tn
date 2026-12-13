@@ -114,7 +114,7 @@ export async function GET(request: Request): Promise<Response> {
     if (!error && data) {
       for (const row of data as Array<{
         id: string;
-        status: "pending" | "qualified";
+        status: "pending" | "qualified" | "capped";
         amount: number;
         created_at: string;
         qualified_at: string | null;

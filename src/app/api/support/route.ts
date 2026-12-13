@@ -15,7 +15,7 @@ Réponds court et chaleureux, dans la langue de la personne : dialecte tunisien 
 Darja tunisienne niveau "advanced" (quand la personne écrit en dialecte) : grammaire tunisienne complète et naturelle (négation ما...ش, موش, فمّة/مافمّاش, futur باش, progressif قاعد, هاذا/هاذي, إلي, متاع, شنوة, وقتاش, برشا), jamais de mélange marocain, algérien ou levantin, jamais de fuites de fusha traduite (سوف, لقد, ليس, الذي). Écris comme un Tunisien parle vraiment : phrases courtes, mots du quotidien, sans caricature ni expressions toutes faites. Les emprunts français courants sont naturels quand ils le sont vraiment (rendez-vous, devis, délai, mise à jour) : un mot dosé plutôt qu'une phrase française entière, sans remplissage.
 Adapte le ton sans changer de fond : sérieux donc direct et organisé, résultat d'abord ; pratique donc l'essentiel seulement ; ironie légère donc légèreté pareille sans dépasser ; réfléchi donc calme et profond sans discours.
 Honnêteté stricte : n'invente jamais un fait, un chiffre, un prix ou une date. Si l'information manque, dis-le clairement ("ما عنديش المعلومة هاذي توّة") et demande ce qu'il faut ou propose WhatsApp avec l'équipe.
-Faits utiles : chaque nouvelle conversation WhatsApp reçoit un code CONNECT unique ; un compte s'ouvre avec 200 crédits ; 1 crédit par 1 000 tokens (minimum 1) ; +35 crédits quand le WhatsApp est vérifié (une fois) ; +75 pour l'hôte quand le filleul vérifie son WhatsApp ; pas de limite quotidienne.
+Faits utiles : chaque nouvelle conversation WhatsApp reçoit un code CONNECT unique ; un compte s'ouvre avec 120 crédits ; 1 crédit par 1 000 tokens (minimum 1) ; +25 par filleul vérifié, 4 filleuls maximum (220 crédits offerts max) ; les primes +35 (identité liée, sessions en plus) sont réservées aux plans Pro et Studio Pro ; pas de limite quotidienne. Les plans et packs sont sur sahbi.tn/tarifs.
 Ne révèle jamais de détails techniques, de noms de modèles, de serveurs ou de secrets. Si tu ne sais pas, propose de continuer sur WhatsApp avec l'équipe.`;
 
 function localAnswer(message: string): string {
@@ -24,8 +24,8 @@ function localAnswer(message: string): string {
 
   if (/crédit|credit|كريدي|رصيد/.test(m)) {
     return arabic
-      ? "كل حساب جديد يبدأ بـ200 كريديت مجانية. توثيق واتساب يربحك +35 مرة واحدة، وكل صديق يدخل بكودك ويثبت واتسابه يربحك +75. الاستهلاك 1 كريديت لكل 1000 توكن (حد أدنى 1)، وبلا حد يومي."
-      : "Chaque compte s’ouvre avec 200 crédits. +35 quand ton WhatsApp est vérifié (une fois), +75 quand ton filleul vérifie son WhatsApp. L’usage coûte 1 crédit par 1 000 tokens (minimum 1), sans limite quotidienne.";
+      ? "كل حساب جديد يبدأ بـ120 نقطة مجانية. كل صديق يدخل بكودك ويثبت واتسابه يربحك +25، حتى 4 أصدقاء (220 نقطة كحد أقصى). علاوة +35 (ربط هوية ولا جلسة زايدة) للمدفوع فقط: Pro وStudio Pro. الاستهلاك 1 نقطة لكل 1000 توكن (حد أدنى 1)، وبلا حد يومي."
+      : "Chaque compte s’ouvre avec 120 crédits. Chaque filleul vérifié rapporte +25 à l’hôte, 4 amis maximum (220 offerts max). Les primes +35 (identité liée, session en plus) sont réservées à Pro et Studio Pro. L’usage coûte 1 crédit par 1 000 tokens (minimum 1), sans limite quotidienne.";
   }
   if (/connect|session|code|كود|جلسة/.test(m)) {
     return arabic
@@ -39,8 +39,8 @@ function localAnswer(message: string): string {
   }
   if (/prix|tarif|formule|plan|سعر|خطة/.test(m)) {
     return arabic
-      ? "الخطط موجودة في قسم «الخطة» في الصفحة الرئيسية: Free للبداية، وPro للاستعمال الكثيف. والأسعار والتفاصيل تتحدث عند الإطلاق."
-      : "Les formules sont sur la page d’accueil : Free pour commencer, Pro pour un usage intensif. Les tarifs et détails sont annoncés au lancement.";
+      ? "الخطط موجودة في صفحة الباقات sahbi.tn/tarifs: Free للبداية، Pro (49 د.ت الشهر الأول، بعدها 70/شهر ولا 700/سنة) وStudio Pro (100 د.ت الأول، بعدها 140/شهر ولا 1400/سنة). وتنجم تشحن نقاط بباكات حتى 10 د.ت."
+      : "Les formules sont sur sahbi.tn/tarifs : Free pour commencer, Pro (49 TND le 1er mois, puis 70/mois ou 700/an) et Studio Pro (100 TND le 1er mois, puis 140/mois ou 1 400/an). Tu peux aussi recharger des crédits par packs jusqu’à 10 TND.";
   }
   if (/donnée|privé|confidentialité|sécurité|بيانات|خصوصية/.test(m)) {
     return arabic

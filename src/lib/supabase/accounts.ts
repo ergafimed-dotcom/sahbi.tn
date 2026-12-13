@@ -87,6 +87,15 @@ export function createSupabaseAccountStore(): AccountStore {
       return { summary: updated, cost: creditsForTokens(safeTokens) };
     },
 
+    async adjustCredits(code, change) {
+      return rpc<AccountSummary>("admin_adjust_credits", {
+        p_code: code,
+        p_amount: change.absoluteCredits ?? change.amount ?? 0,
+        p_reason: change.reason ?? null,
+        p_absolute: change.absoluteCredits !== undefined,
+      });
+    },
+
     reset() {
       throw new Error("reset() n’est pas disponible avec Supabase.");
     },

@@ -1,0 +1,36 @@
+/** The 24 Tunisian governorates, in the form’s two display languages. */
+export const GOVERNORATES = [
+  { fr: "Ariana", ar: "أريانة" },
+  { fr: "Béja", ar: "باجة" },
+  { fr: "Ben Arous", ar: "بن عروس" },
+  { fr: "Bizerte", ar: "بنزرت" },
+  { fr: "Gabès", ar: "قابس" },
+  { fr: "Gafsa", ar: "قفصة" },
+  { fr: "Jendouba", ar: "جندوبة" },
+  { fr: "Kairouan", ar: "القيروان" },
+  { fr: "Kasserine", ar: "القصرين" },
+  { fr: "Kébili", ar: "قبلي" },
+  { fr: "Le Kef", ar: "الكاف" },
+  { fr: "Mahdia", ar: "المهدية" },
+  { fr: "La Manouba", ar: "منوبة" },
+  { fr: "Médenine", ar: "مدنين" },
+  { fr: "Monastir", ar: "المنستير" },
+  { fr: "Nabeul", ar: "نابل" },
+  { fr: "Sfax", ar: "صفاقس" },
+  { fr: "Sidi Bouzid", ar: "سيدي بوزيد" },
+  { fr: "Siliana", ar: "سليانة" },
+  { fr: "Sousse", ar: "سوسة" },
+  { fr: "Tataouine", ar: "تطاوين" },
+  { fr: "Tozeur", ar: "توزر" },
+  { fr: "Tunis", ar: "تونس" },
+  { fr: "Zaghouan", ar: "زغوان" },
+] as const;
+
+export const HELP_AREAS = [
+  { fr: "Tâches et rappels", ar: "المهام والتذكيرات" },
+  { fr: "Rédaction et résumés", ar: "الكتابة والتلخيص" },
+  { fr: "Études et travail", ar: "الدراسة والخدمة" },
+  { fr: "Administration et documents", ar: "الإدارة والوثائق" },
+  { fr: "Famille et quotidien", ar: "العائلة واليومي" },
+  { fr: "Autre", ar: "حاجة أخرى" },
+] as const;

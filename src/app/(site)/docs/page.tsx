@@ -31,7 +31,7 @@ export default function DocsPage() {
         <ol>
           <li>Va sur <a href="/compte">Mon compte</a>.</li>
           <li>Colle ton code CONNECT dans le champ.</li>
-          <li>Ton compte s’ouvre avec 200 crédits.</li>
+          <li>Ton compte s’ouvre avec 120 crédits.</li>
         </ol>
         <p>
           Garde ce code privé : il ouvre ton compte et ton solde, comme un mot de passe.
@@ -42,15 +42,19 @@ export default function DocsPage() {
           <tbody>
             <tr>
               <th>À l’ouverture</th>
-              <td>200 crédits offerts</td>
+              <td>120 crédits offerts</td>
             </tr>
             <tr>
-              <th>Par identité vérifiée</th>
-              <td>+35 crédits (WhatsApp vérifié, une fois)</td>
+              <th>Par identité liée</th>
+              <td>+35 crédits (plans Pro et Studio Pro)</td>
             </tr>
             <tr>
               <th>Par filleul vérifié</th>
-              <td>+75 crédits pour l’hôte, après vérification du filleul</td>
+              <td>+25 crédits pour l’hôte, 4 filleuls maximum (220 offerts max)</td>
+            </tr>
+            <tr>
+              <th>Recharge</th>
+              <td>Packs de crédits sur la page Tarifs (10 TND maximum)</td>
             </tr>
             <tr>
               <th>Consommation</th>
@@ -65,16 +69,17 @@ export default function DocsPage() {
 
         <h2>4. Vérifier ton identité</h2>
         <p>
-          Ton numéro WhatsApp est vérifié quand tu écris à Sahbi : +35 crédits une seule fois. Depuis
-          Mon compte, « Vérifier mon WhatsApp » ouvre la conversation avec le message prêt. La
-          vérification Gmail / GitHub / Telegram arrive plus tard, avec un code par email.
+          Ton numéro WhatsApp est vérifié quand tu écris à Sahbi. Depuis Mon compte, « Vérifier mon
+          WhatsApp » ouvre la conversation avec le message prêt. La prime de +35 crédits par identité
+          liée est réservée aux plans Pro et Studio Pro.
         </p>
 
         <h2>5. Inviter un ami</h2>
         <p>
           Ton code d’invitation ressemble à <code>SAHBI-ABC123</code>. Quand ton ami ouvre son
-          compte avec ce code, tu gagnes <strong>+75 crédits après qu’il a vérifié son WhatsApp</strong>.
-          Lui garde ses 200 crédits de bienvenue.
+          compte avec ce code, tu gagnes <strong>+25 crédits après qu’il a vérifié son WhatsApp</strong>,
+          jusqu’à <strong>4 amis</strong> en Free (220 crédits offerts au total). Lui garde ses 120
+          crédits de bienvenue. Crée ton code et ton QR depuis la page <a href="/inviter">Inviter</a>.
         </p>
 
         <h2>6. Langues</h2>
@@ -99,6 +104,14 @@ export default function DocsPage() {
 
         <h2>Continuer</h2>
         <div className="legal-grid">
+          <a className="legal-card" href="/tarifs">
+            <strong>Tarifs</strong>
+            <span>Free, Pro, Studio Pro et packs de crédits.</span>
+          </a>
+          <a className="legal-card" href="/inviter">
+            <strong>Inviter</strong>
+            <span>Ton code SAHBI-XXXXXX et ton QR d’invitation.</span>
+          </a>
           <a className="legal-card" href="/compte">
             <strong>Mon compte</strong>
             <span>Solde, tokens, codes liés et historique.</span>

@@ -38,6 +38,16 @@ import {
   savePendingIntegration,
 } from "@/lib/composio/pending";
 import { getAccountStore } from "@/lib/accounts";
+import { botCopy, botConfigNumber, botPersona, getBotConfig } from "@/lib/config/bot-config";
+import {
+  canUseFeature,
+  canUseTool,
+  FEATURE_LABELS,
+  featureForTool,
+  fillTemplate,
+  type PlanFeature,
+} from "@/lib/plans/policy";
+import { PLAN_DEFINITIONS, type AccountPlan } from "@/lib/contracts/plans";
 import { createSupabaseApprovalService, createSupabaseMemoryService } from "@/memory";
 import { CONTEXT_MESSAGE_LIMIT, buildTurnContext } from "@/lib/context/builder";
 import {
@@ -249,6 +259,44 @@ export async function POST(request: Request): Promise<Response> {
     return published.url;
   };
 
+  /** Plan and balance of the account behind a WhatsApp number (null = unknown). */
+  const accountContext = async (
+    phone: string,
+  ): Promise<{ plan: AccountPlan; credits: number } | null> => {
+    try {
+      const { data: ident } = await getSupabaseAdmin()
+        .from("account_identities")
+        .select("primary_code")
+        .eq("phone", phone)
+        .maybeSingle();
+      const code = (ident as { primary_code?: string } | null)?.primary_code;
+      if (!code) return null;
+      const summary = await (await getAccountStore()).get(code);
+      if (!summary) return null;
+      return {
+        plan: summary.account.plan ?? "free",
+        credits: summary.account.credits,
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  /** Darja message for a paid-only feature, from bot_config copy. */
+  const lockedText = async (feature: PlanFeature): Promise<string> => {
+    const copy = botCopy(await getBotConfig());
+    return [
+      copy.featureLocked,
+      `${FEATURE_LABELS[feature].ar} متاع الباقات المدفوعة (Pro / Studio Pro).`,
+      copy.upsell,
+    ]
+      .filter(Boolean)
+      .join("\n");
+  };
+
+  const outOfCreditsText = async (): Promise<string> =>
+    botCopy(await getBotConfig()).outOfCredits ?? "";
+
   return handleMetaWebhook(request, {
     verifyToken: values.verifyToken ?? "",
     appSecret,
@@ -382,13 +430,24 @@ export async function POST(request: Request): Promise<Response> {
     },
     // Image requests: draw the picture and send it as a real WhatsApp
     // image. Null means "not an image request", so the text paths answer.
-    imageReply: async ({ text }) => {
+    imageReply: async ({ phone, text }) => {
       // An analysed file is text to read, never an image-generation request.
       if (text.startsWith("[file] ")) return null;
       // "اعمللي صفحة فيها صورة" is a page, not an image.
       if (parseWebRequest(text)?.kind === "page") return null;
       const intent = parseImageRequest(text);
       if (!intent) return null;
+
+      // Credits first, then the plan: image generation is a paid feature.
+      const account = await accountContext(phone);
+      if (account) {
+        if (account.credits < 1) {
+          return { kind: "text", text: await outOfCreditsText() };
+        }
+        if (!canUseFeature(account.plan, "image")) {
+          return { kind: "text", text: await lockedText("image") };
+        }
+      }
 
       // Keep the conversation coherent: the inbound message is already in
       // `messages`, and the outbound reply is logged by the sender with its
@@ -442,6 +501,9 @@ export async function POST(request: Request): Promise<Response> {
     },
     brainReply: async ({ phone, text, quotedText, messageId }) => {
       const admin = getSupabaseAdmin();
+      // Plan + balance of this WhatsApp number, read once and reused by the
+      // gates below (null when the account layer is unavailable).
+      const account = await accountContext(phone);
 
       // The database is the only memory: the inbound message was recorded by
       // the webhook core and the sender records the outbound one with its
@@ -995,9 +1057,14 @@ export async function POST(request: Request): Promise<Response> {
         }
       }
 
-      // Explicit web search requests: the OpenBot agent has the web-search
-      // tools, the fast path does not, so hand these messages to it.
-      if (/(ابحث|بحث|لوج|\bsearch\b|\bcherche\b|\brecherche\b)/i.test(text)) return null;
+      // Explicit web search requests: the brain has the web-search tools, but
+      // deep search is a paid feature.
+      if (/(ابحث|بحث|لوج|\bsearch\b|\bcherche\b|\brecherche\b)/i.test(text)) {
+        if (account && !canUseFeature(account.plan, "deep-search")) {
+          return finish(await lockedText("deep-search"));
+        }
+        return null;
+      }
 
       // Design requests: the OpenBot agent has the Canva tools (create,
       // resize, export designs), the fast path does not.
@@ -1013,13 +1080,14 @@ export async function POST(request: Request): Promise<Response> {
           .eq("phone", phone)
           .maybeSingle();
         if (!ident) return null;
-        const { data: account } = await admin
+        const { data: accountRow } = await admin
           .from("accounts")
-          .select("referral_code,credits")
+          .select("referral_code,credits,plan")
           .eq("id", ident.account_id)
           .maybeSingle();
-        if (!account) return null;
-        const reply = `حسابك Sahbi جاهز:\n• الرصيد: *${account.credits} crédits*\n• كود الإحالة: ${account.referral_code}\n• الخطة: مجانية`;
+        if (!accountRow) return null;
+        const plan = (accountRow.plan as AccountPlan | null) ?? "free";
+        const reply = `حسابك Sahbi جاهز:\n• الرصيد: *${accountRow.credits} نقطة*\n• كود الإحالة: ${accountRow.referral_code}\n• الخطة: ${PLAN_DEFINITIONS[plan].name}`;
         return finish(reply);
       }
 
@@ -1035,13 +1103,14 @@ export async function POST(request: Request): Promise<Response> {
             "رقمك مازال موش مربوط بحساب Sahbi. ابعثلي كود دعوة invite: SAHBI-XXXXXX ولا كود ref، ونربطك فوراً 😎",
           );
         }
-        const { data: account } = await admin
+        const { data: accountRow } = await admin
           .from("accounts")
-          .select("referral_code,credits")
+          .select("referral_code,credits,plan")
           .eq("id", ident.account_id)
           .maybeSingle();
+        const plan = (accountRow?.plan as AccountPlan | null) ?? "free";
         return finish(
-          `✅ رقمك مربوط بحسابك Sahbi.\n• الرصيد: *${account?.credits ?? 0} crédits*\n• كود الإحالة: ${account?.referral_code ?? "—"}`,
+          `✅ رقمك مربوط بحسابك Sahbi.\n• الرصيد: *${accountRow?.credits ?? 0} نقطة*\n• كود الإحالة: ${accountRow?.referral_code ?? "—"}\n• الخطة: ${PLAN_DEFINITIONS[plan].name}`,
         );
       }
 
@@ -1266,6 +1335,9 @@ export async function POST(request: Request): Promise<Response> {
         }
       }
       if (integRequest) {
+        if (account && !canUseFeature(account.plan, "account-linking")) {
+          return finish(await lockedText("account-linking"));
+        }
         const { provider, action } = integRequest;
         const linkedRows = await listLinkedIntegrations(phone).catch(() => []);
         const linked = linkedRows.find((row) => row.provider === provider);
@@ -1332,9 +1404,18 @@ export async function POST(request: Request): Promise<Response> {
       // Linking words without a provider and without a pending link:
       // answer deterministically instead of letting the model invent one.
       if (mentionsLinking(text)) {
+        if (account && !canUseFeature(account.plan, "account-linking")) {
+          return finish(await lockedText("account-linking"));
+        }
         return finish(
           `باش نربطلك تطبيق، قولي اسمه: ${INTEGRATION_PROVIDERS.join(", ")}.\nمثال: «اربط Canva». وأنا نتأكد من الحالة الحقيقية في Composio قبل ما نقلّك مربوط.`,
         );
+      }
+
+      // Balance gate: every model turn costs at least one credit. The
+      // deterministic flows above still work at zero, the brain does not.
+      if (account && account.credits < 1) {
+        return finish(await outOfCreditsText());
       }
 
       // Unified memory: Supabase is the only source of truth. Short-term
@@ -1354,12 +1435,14 @@ export async function POST(request: Request): Promise<Response> {
       // One composition point (`src/whatsapp/brain-turn.ts`): unified prompt,
       // routed Tunisian skills, live Tunis clock, durable memory and the
       // short-follow-up pointer. Unit tested without Meta/Gemini.
+      const botConfig = await getBotConfig();
       const { systemPrompt, userMessage } = buildBrainPrompt({
         text,
         quotedText,
         history,
         durable: context.durable,
         degraded: context.degraded,
+        persona: botPersona(botConfig),
         channel: "whatsapp",
       });
       // ONE brain: native function calling + internal tools + the durable
@@ -1367,13 +1450,18 @@ export async function POST(request: Request): Promise<Response> {
       // no second "fast" path that answers without memory. Each model round
       // goes through the key chain; attempts feed the billing label.
       const aiAttempts: AiAttempt[] = [];
+      const plan = account?.plan ?? "free";
+      // Paid-only tools are not even declared to the model on Free.
+      const brainTools = brainToolDeclarations().filter((tool) =>
+        canUseTool(plan, tool.name),
+      );
       const result = await runBrainTurn({
         model: GEMINI_MODELS.free,
         systemPrompt,
         history,
         userMessage,
         timeoutMs: 30_000,
-        tools: brainToolDeclarations(),
+        tools: brainTools,
         generate: (input) =>
           runWithFallback(
             "chat",
@@ -1396,20 +1484,33 @@ export async function POST(request: Request): Promise<Response> {
               onAttempt: (attempt) => aiAttempts.push(attempt),
             },
           ),
-        executeTool: (call) =>
-          executeBrainTool({
+        executeTool: async (call) => {
+          // Defence in depth: a tool the plan cannot use is never executed,
+          // even if the model invents its name.
+          if (!canUseTool(plan, call.name)) {
+            const feature = featureForTool(call.name);
+            return {
+              text: feature
+                ? await lockedText(feature)
+                : "Cette fonction est réservée aux plans Pro et Studio Pro.",
+              isError: false,
+            };
+          }
+          return executeBrainTool({
             name: call.name,
             args: call.args,
             phone,
             userId: user.id,
-          }),
+          });
+        },
       });
 
       // finish() may replace the answer with a published page link: return
       // exactly what was decided, so the sender never publishes twice.
-      const finalReply = await finish(result.text);
+      let finalReply = await finish(result.text);
 
-      // Bill the tokens on the same spine as the agent tools.
+      // Bill the tokens on the same spine as the agent tools, then warn when
+      // the balance gets low (or just ran out).
       try {
         const { data: ident } = await admin
           .from("account_identities")
@@ -1418,11 +1519,21 @@ export async function POST(request: Request): Promise<Response> {
           .maybeSingle();
         if (ident?.primary_code && result.usage?.totalTokens) {
           const store = await getAccountStore();
-          await store.recordUsage(
+          const billed = await store.recordUsage(
             ident.primary_code,
             result.usage.totalTokens,
             describeAttempts("WhatsApp fast reply", aiAttempts),
           );
+          const left = billed.summary.account.credits;
+          const threshold = botConfigNumber(botConfig, "weights.low_credit_threshold", 10);
+          if (left <= threshold) {
+            const copy = botCopy(botConfig);
+            const warning =
+              left < 1
+                ? copy.outOfCredits
+                : fillTemplate(copy.lowCredits ?? "", { credits: left });
+            if (warning) finalReply = `${finalReply}\n\n${warning}`;
+          }
         }
       } catch {
         // Billing must never block the reply.
@@ -1488,6 +1599,15 @@ export async function POST(request: Request): Promise<Response> {
           lower.startsWith("text/") || lower === "application/json" || lower === "application/csv";
         const isPdf = lower === "application/pdf";
         const isImage = lower.startsWith("image/");
+        const isVideo = lower.startsWith("video/");
+        // Images and video are paid features; the text/PDF path stays free.
+        const account = await accountContext(phone);
+        if (account) {
+          if (account.credits < 1) return await outOfCreditsText();
+          if ((isImage || isVideo) && !canUseFeature(account.plan, isVideo ? "video" : "image")) {
+            return await lockedText(isVideo ? "video" : "image");
+          }
+        }
         if (!isText && !isPdf && !isImage) {
           return `ما نجمش نقرا الملف «${filename ?? mimeType}» توة. نقرا PDF, JPG, PNG, TXT. حوّلو PDF ولا ابعت النص.`;
         }

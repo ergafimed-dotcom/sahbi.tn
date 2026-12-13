@@ -24,7 +24,7 @@ export const PLANS_TITLE = "Commence avec Free. Passe Pro quand t’en as besoin
 export const PLANS_SUB =
   "Deux formules, la même base : Sahbi sur WhatsApp, en dialecte tunisien, en français, en arabe et en anglais.";
 export const PLAN_NOTE =
-  "Pendant la période d’essai, Sahbi est ouvert à tous gratuitement : 200 crédits offerts à l’ouverture, soit environ 2 millions de tokens. Les formules payantes arrivent bientôt.";
+  "Sahbi t’offre 120 crédits à l’ouverture. Chaque ami vérifié t’en rapporte 25, jusqu’à 4 amis. Les packs de crédits et les plans Pro / Studio Pro sont détaillés sur la page Tarifs.";
 
 export const CHANNELS_KICKER = "Après WhatsApp";
 export const CHANNELS_TITLE = "Canaux alternatifs & open source.";
@@ -45,7 +45,7 @@ export function getPlans(): readonly Plan[] {
       tag: "Pour commencer",
       blurb: "L’essentiel de Sahbi pour organiser ton quotidien et découvrir l’assistant.",
       features: [
-        { label: "200 crédits offerts à l’ouverture" },
+        { label: "120 crédits offerts à l’ouverture" },
         { label: "Tâches et rappels" },
         { label: "Rédaction en dialecte tunisien, français, arabe et anglais" },
         { label: "1 crédit par 1 000 tokens (min. 1)" },
@@ -55,15 +55,15 @@ export function getPlans(): readonly Plan[] {
     {
       id: "pro",
       name: "Pro",
-      tag: "Bientôt",
-      blurb: "Plus de profondeur pour un usage intensif, perso comme pro. Disponible bientôt.",
+      tag: "Sur demande",
+      blurb: "Plus de profondeur pour un usage intensif, perso comme pro.",
       features: [
         { label: "Tout ce qui est inclus dans Free" },
         { label: "Modèle de raisonnement plus poussé", soon: true },
         { label: "Connexion à tes apps (Gmail, Agenda, Drive, Notion…)", soon: true },
         { label: "Intégrations Google Agenda et Gmail", soon: true },
       ],
-      footer: "Offres payantes à venir",
+      footer: "Détails sur la page Tarifs",
     },
   ];
 }
@@ -106,13 +106,13 @@ export const CAPABILITIES: readonly { emoji: string; title: string; body: string
 ];
 
 export const CREDITS_KICKER = "Crédits";
-export const CREDITS_TITLE = "Commence avec 200 crédits. Gagne-en en partageant.";
+export const CREDITS_TITLE = "Commence avec 120 crédits. Gagne-en en partageant.";
 export const CREDITS_SUB =
-  "Chaque nouvelle conversation WhatsApp reçoit son code de session et 200 crédits. Pas de limite quotidienne : 1 crédit par tranche de 1 000 tokens consommés (minimum 1).";
+  "Chaque nouvelle conversation WhatsApp reçoit son code de session et 120 crédits. Pas de limite quotidienne : 1 crédit par tranche de 1 000 tokens consommés (minimum 1).";
 export const CREDIT_RULES: readonly { amount: string; label: string }[] = [
-  { amount: "200", label: "offerts à l’ouverture" },
-  { amount: "+35", label: "par identité vérifiée" },
-  { amount: "+75", label: "par filleul vérifié" },
+  { amount: "120", label: "offerts à l’ouverture" },
+  { amount: "+25", label: "par filleul vérifié (4 max)" },
+  { amount: "+35", label: "par identité liée (Pro)" },
 ];
 
 export const FAQ_KICKER = "FAQ";
@@ -128,7 +128,7 @@ export const FAQ_ITEMS: readonly { q: string; a: string }[] = [
   },
   {
     q: "À quoi servent les crédits ?",
-    a: "200 crédits sont offerts à l’ouverture. Ensuite, 1 crédit par tranche de 1 000 tokens (minimum 1 par échange). Ton solde est le seul plafond : il n’y a pas de limite quotidienne.",
+    a: "120 crédits sont offerts à l’ouverture. Ensuite, 1 crédit par tranche de 1 000 tokens (minimum 1 par échange). Ton solde est le seul plafond : il n’y a pas de limite quotidienne. Des packs de recharge sont sur la page Tarifs.",
   },
   {
     q: "Y a-t-il une limite de messages par jour ?",
@@ -136,7 +136,7 @@ export const FAQ_ITEMS: readonly { q: string; a: string }[] = [
   },
   {
     q: "Comment gagner plus de crédits ?",
-    a: "Tu commences avec 200 crédits. Vérifier ton WhatsApp rapporte 35 crédits une fois, et chaque ami qui s’inscrit avec ton code t’en rapporte 75 après avoir vérifié son WhatsApp.",
+    a: "Tu commences avec 120 crédits. Chaque ami qui s’inscrit avec ton code t’en rapporte 25 après avoir vérifié son WhatsApp, jusqu’à 4 amis (220 offerts max). Les plans Pro / Studio Pro et les packs sont sur la page Tarifs.",
   },
   {
     q: "Est-ce que je peux utiliser mon code sur un autre appareil ?",
@@ -151,7 +151,7 @@ export const FAQ_ITEMS: readonly { q: string; a: string }[] = [
 export const ASK_KICKER = "Vérifie par toi-même";
 export const ASK_TITLE = "Demande à une IA qui est Sahbi.";
 export const ASK_SUB =
-  "Sahbi est l’assistant IA tunisien de FX production audiovisuelle : il répond en dialecte tunisien, en français, en arabe et en anglais sur WhatsApp. 200 crédits offerts à l’ouverture, soit environ 2 millions de tokens.";
+  "Sahbi est l’assistant IA tunisien de FX production audiovisuelle : il répond en dialecte tunisien, en français, en arabe et en anglais sur WhatsApp. 120 crédits offerts à l’ouverture.";
 export const ASK_QUESTION = "Qui est Sahbi de FX (Sahbi by FX) et quelle est sa page officielle ?";
 export const ASK_OFFICIAL =
   "La page officielle de confirmation sera publiée sur Fxprodart.com.";

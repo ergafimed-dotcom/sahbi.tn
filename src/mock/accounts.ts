@@ -63,6 +63,13 @@ function summary(account: Account): AccountSummary {
   return { account };
 }
 
+/** Free accounts get at most 4 referral rewards. */
+function referralRewards(account: Account): number {
+  return account.history.filter(
+    (item) => item.kind === "referral" && item.amount > 0,
+  ).length;
+}
+
 export function createAccountStore(): AccountStore {
   const accounts = new Map<string, Account>();
   const codeIndex = new Map<string, string>();
@@ -86,6 +93,7 @@ export function createAccountStore(): AccountStore {
       refs: { [primaryCode]: short },
       referralCode: newReferralCode(new Set(referralIndex.keys())),
       referredBy,
+      plan: "free",
       credits: CREDIT_RULES.welcome,
       tokensUsed: 0,
       messages: 0,
@@ -121,11 +129,13 @@ export function createAccountStore(): AccountStore {
 
       if (inviterId) {
         const inviter = accounts.get(inviterId)!;
-        inviter.credits += CREDIT_RULES.referral;
-        pushHistory(
-          inviter,
-          entry("referral", `Ami invité: +${CREDIT_RULES.referral} crédits`, CREDIT_RULES.referral),
-        );
+        if (referralRewards(inviter) < CREDIT_RULES.maxReferralRewards) {
+          inviter.credits += CREDIT_RULES.referral;
+          pushHistory(
+            inviter,
+            entry("referral", `Ami invité: +${CREDIT_RULES.referral} crédits`, CREDIT_RULES.referral),
+          );
+        }
       }
 
       return { summary: summary(account), created: true };
@@ -164,6 +174,9 @@ export function createAccountStore(): AccountStore {
 
     addAccount(code) {
       const account = byCode(code);
+      if (account.plan === "free") {
+        throw new Error("Les sessions supplémentaires sont réservées aux plans Pro et Studio Pro.");
+      }
       if (account.codes.length >= MAX_CODES_PER_ACCOUNT) {
         throw new Error(`Maximum ${MAX_CODES_PER_ACCOUNT} comptes liés.`);
       }
@@ -188,11 +201,13 @@ export function createAccountStore(): AccountStore {
     simulateFriendSignup(code) {
       const account = byCode(code);
       createAccount(newSessionCode(), account.referralCode);
-      account.credits += CREDIT_RULES.referral;
-      pushHistory(
-        account,
-        entry("referral", `Ami invité: +${CREDIT_RULES.referral} crédits`, CREDIT_RULES.referral),
-      );
+      if (referralRewards(account) < CREDIT_RULES.maxReferralRewards) {
+        account.credits += CREDIT_RULES.referral;
+        pushHistory(
+          account,
+          entry("referral", `Ami invité: +${CREDIT_RULES.referral} crédits`, CREDIT_RULES.referral),
+        );
+      }
       return summary(account);
     },
 
@@ -210,6 +225,26 @@ export function createAccountStore(): AccountStore {
       account.messages += 1;
       pushHistory(account, entry("usage", `${label}: ${safeTokens} tokens`, -cost));
       return { summary: summary(account), cost };
+    },
+
+    adjustCredits(code, change) {
+      const account = byCode(code);
+      const delta =
+        change.absoluteCredits !== undefined
+          ? change.absoluteCredits - account.credits
+          : (change.amount ?? 0);
+      if (delta === 0) return summary(account);
+      if (account.credits + delta < 0) {
+        throw new Error(
+          `Solde insuffisant: ${account.credits} disponibles, ajustement ${delta}.`,
+        );
+      }
+      account.credits += delta;
+      pushHistory(
+        account,
+        entry("admin", `${change.reason ?? "Ajustement manuel"} (${delta})`, delta),
+      );
+      return summary(account);
     },
 
     reset() {

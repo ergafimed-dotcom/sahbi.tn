@@ -6,6 +6,8 @@ export default function sitemap(): MetadataRoute.Sitemap {
   const base = getPublicEnv().siteUrl.replace(/\/+$/, "");
   const paths = [
     { path: "", priority: 1 },
+    { path: "/tarifs", priority: 0.9 },
+    { path: "/inviter", priority: 0.8 },
     { path: "/docs", priority: 0.8 },
     { path: "/contact", priority: 0.7 },
     { path: "/securite", priority: 0.6 },

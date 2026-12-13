@@ -297,6 +297,8 @@ duration, memory commands, reminders, image generation, e-mail preview +
 | `0017`, `0020` | user pages and page HTML |
 | `0018`-`0019` | deletion requests and hardening |
 | `0021_action_logs.sql` | deterministic action ledger + index |
+| `0022_bot_config_and_free_plan.sql` | `bot_config`, account plan, Free credit rules (120 + 4×25), credit packs, invitation form |
+| `0023_paid_plan_perks_and_usage_floor.sql` | paid-only app linking / extra sessions, clamped usage charge, current prices |
 
 All tables have RLS enabled with no policies: only the service role can read or
 write.

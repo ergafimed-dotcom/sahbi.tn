@@ -269,8 +269,8 @@ export function ConnectModal({
               className="mt-1 w-full rounded-full border-2 border-[var(--fg)]/20 bg-[var(--card)] px-4 py-2.5 font-mono text-xs font-bold outline-none transition placeholder:text-[var(--fg)]/30 focus:border-[var(--fg)]"
             />
             <p className="mt-2 text-[10px] font-bold leading-relaxed text-[var(--fg)]/45">
-              Ton hôte gagne +75 crédits après vérification de ton WhatsApp, et toi tu démarres
-              avec 200 crédits.
+              Ton hôte gagne +25 crédits après vérification de ton WhatsApp, et toi tu démarres
+              avec 120 crédits.
             </p>
 
             <div className="mt-5 flex flex-col gap-2">

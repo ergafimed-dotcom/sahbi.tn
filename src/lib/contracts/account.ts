@@ -5,20 +5,36 @@
  * WhatsApp. Credits are the unit shown to people; tokens are the real usage.
  */
 
+import { FREE_CREDIT_RULES, type AccountPlan } from "./plans";
+
 export const SESSION_CODE_PREFIX = "CONNECT:";
 
 export const CREDIT_RULES = {
-  /** One-time grant when an account is first opened. */
-  welcome: 200,
-  /** Bonus for every extra session code linked to the same account. */
+  /** One-time grant when an account is first opened (Free plan). */
+  welcome: FREE_CREDIT_RULES.welcome,
+  /** Bonus for every extra session code linked to the same account (paid). */
   addAccount: 35,
   /** Bonus when a friend opens an account with your referral code. */
-  referral: 75,
+  referral: FREE_CREDIT_RULES.referral,
+  /** Referral rewards a Free account can receive. */
+  maxReferralRewards: FREE_CREDIT_RULES.maxReferralRewards,
+  /** Free credits right after the welcome grant and the 4 referrals. */
+  freeCreditCap: FREE_CREDIT_RULES.cap,
   /** 1 credit per started 1 000 tokens. */
   creditsPerThousandTokens: 1,
 } as const;
 
-export type CreditKind = "welcome" | "add-account" | "referral" | "usage";
+export type CreditKind =
+  | "welcome"
+  | "add-account"
+  | "referral"
+  | "usage"
+  | "integration"
+  | "purchase"
+  | "topup"
+  | "admin"
+  | "bonus";
+
 
 export interface CreditEntry {
   id: string;
@@ -37,6 +53,8 @@ export interface Account {
   refs: Record<string, string>;
   referralCode: string;
   referredBy: string | null;
+  /** Billing tier of the credit owner (Free, Pro, Studio Pro). */
+  plan: AccountPlan;
   credits: number;
   tokensUsed: number;
   messages: number;
@@ -56,7 +74,7 @@ export interface LinkedIdentity {
   updatedAt: string;
 }
 
-/** An external identity (Gmail, GitHub...) linked for the +35 reward. */
+/** An external identity (Gmail, GitHub...) linked for the paid +35 reward. */
 export interface LinkedAccountIdentity {
   provider: string;
   identifier: string;
@@ -66,7 +84,7 @@ export interface LinkedAccountIdentity {
 /** Host referral shown on /compte: pending until the invitee verifies. */
 export interface ReferralRewardView {
   id: string;
-  status: "pending" | "qualified";
+  status: "pending" | "qualified" | "capped";
   amount: number;
   createdAt: string;
   qualifiedAt: string | null;
@@ -110,6 +128,11 @@ export interface AccountStore {
     tokens: number,
     label: string,
   ): Promise<{ summary: AccountSummary; cost: number }> | { summary: AccountSummary; cost: number };
+  /** Manual balance change (admin endpoint): delta by default, absolute on request. */
+  adjustCredits(
+    code: string,
+    change: { amount?: number; absoluteCredits?: number; reason?: string },
+  ): Promise<AccountSummary> | AccountSummary;
   reset(): void;
 }
 

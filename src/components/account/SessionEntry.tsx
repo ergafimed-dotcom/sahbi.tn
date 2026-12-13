@@ -5,8 +5,8 @@ import { useState, type FormEvent } from "react";
 
 /**
  * Code-based entry. Invitation is the primary path: a new person can enter a
- * host code (SAHBI-XXXXXX) and get a session created with 200 welcome credits
- * while the host receives +75 after the invitee verifies WhatsApp.
+ * host code (SAHBI-XXXXXX) and get a session created with 120 welcome credits
+ * while the host receives +25 after the invitee verifies WhatsApp (4 max).
  *
  * The CONNECT code sent by Sahbi on WhatsApp remains available as a fallback.
  */
@@ -88,8 +88,8 @@ export function SessionEntry({ variant = "hero" }: { variant?: "hero" | "page" }
         className={`mt-2 ${inputClass}`}
       />
       <p className="mt-2 px-1 text-[10px] font-bold leading-relaxed text-[var(--fg)]/45">
-        Recommandé : ton parrain gagne +75 crédits après vérification de ton WhatsApp, et tu
-        démarres avec 200 crédits.
+        Recommandé : ton parrain gagne +25 crédits après vérification de ton WhatsApp (4 amis
+        max), et tu démarres avec 120 crédits.
       </p>
 
       <div className="my-4 flex items-center gap-3 px-1">

@@ -6,14 +6,16 @@
  * deterministic order:
  *   1. the curated dialect/personality skill (always),
  *   2. the selected situational skills (routed per message),
- *   3. the current Africa/Tunis clock,
- *   4. accuracy / tools / approval / answer-shape rules,
- *   5. the durable memory block from Supabase,
- *   6. a system notice when part of the context failed to load.
+ *   3. the editable persona from bot_config (when provided),
+ *   4. the current Africa/Tunis clock,
+ *   5. accuracy / tools / approval / answer-shape rules,
+ *   6. the durable memory block from Supabase,
+ *   7. a system notice when part of the context failed to load.
  *
  * Pure: `now` is injected, so tests never depend on the wall clock.
  */
 
+import type { BotPersona } from "@/lib/contracts/bot";
 import { renderSkills } from "@/skills/router";
 
 export const TUNIS_TIME_ZONE = "Africa/Tunis";
@@ -114,11 +116,26 @@ export interface SystemPromptInput {
   timeZone?: string;
   /** Optional situational skills chosen by the router. */
   skills?: readonly string[];
+  /** Editable persona from bot_config (persona.* keys). */
+  persona?: BotPersona;
   /** Durable memory text from the context builder. */
   durable?: string | null;
   /** Context sub-queries that failed for this turn. */
   degraded?: readonly string[];
   channel?: keyof typeof CHANNEL_RULES;
+}
+
+/** Persona block from bot_config; null when nothing is configured. */
+export function renderPersona(persona?: BotPersona): string | null {
+  if (!persona) return null;
+  const lines = [
+    persona.name ? `- الاسم: ${persona.name}.` : "",
+    persona.meaning ? `- ${persona.meaning}` : "",
+    persona.identity ? `- ${persona.identity}` : "",
+    persona.tone ? `- النبرة: ${persona.tone}` : "",
+    persona.language ? `- اللغة: ${persona.language}` : "",
+  ].filter((line) => line.length > 0);
+  return lines.length > 0 ? `## الشخصية\n${lines.join("\n")}` : null;
 }
 
 export function buildSystemPrompt(input: SystemPromptInput = {}): string {
@@ -127,6 +144,8 @@ export function buildSystemPrompt(input: SystemPromptInput = {}): string {
   const parts: string[] = [];
 
   parts.push(renderSkills(input.skills ?? []));
+  const persona = renderPersona(input.persona);
+  if (persona) parts.push(persona);
   parts.push(CHANNEL_RULES[channel]);
 
   const weekday = clock.weekday ? ` (${clock.weekday})` : "";

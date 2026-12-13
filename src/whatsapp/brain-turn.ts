@@ -7,6 +7,7 @@
  * Supabase or Gemini. Pure: `now` and the history are injected.
  */
 
+import type { BotPersona } from "@/lib/contracts/bot";
 import type { GeminiTurn } from "@/lib/contracts/gemini";
 import { buildUserTurn } from "@/lib/context/follow-up";
 import { buildSystemPrompt } from "@/lib/prompt/system-prompt";
@@ -21,6 +22,8 @@ export interface BrainPromptInput {
   history: readonly GeminiTurn[];
   durable?: string | null;
   degraded?: readonly string[];
+  /** Editable persona from bot_config, loaded by the caller. */
+  persona?: BotPersona;
   now?: Date;
   channel?: "whatsapp" | "site";
 }
@@ -44,6 +47,7 @@ export function buildBrainPrompt(input: BrainPromptInput): BrainPrompt {
       now: input.now ?? new Date(),
       durable: input.durable ?? null,
       skills,
+      persona: input.persona,
       degraded: input.degraded ?? [],
       channel: input.channel ?? "whatsapp",
     }),
