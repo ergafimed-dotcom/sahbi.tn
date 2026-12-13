@@ -19,6 +19,7 @@ export interface BotCopy {
   upsell?: string;
   referralReward?: string;
   referralCapped?: string;
+  arabicInvite?: string;
 }
 
 export interface BotConfigView {

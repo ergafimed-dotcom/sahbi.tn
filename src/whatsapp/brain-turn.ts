@@ -24,6 +24,8 @@ export interface BrainPromptInput {
   degraded?: readonly string[];
   /** Editable persona from bot_config, loaded by the caller. */
   persona?: BotPersona;
+  /** Optional polite nudge in favour of the Arabic script. */
+  arabicInvite?: string;
   now?: Date;
   channel?: "whatsapp" | "site";
 }
@@ -48,6 +50,7 @@ export function buildBrainPrompt(input: BrainPromptInput): BrainPrompt {
       durable: input.durable ?? null,
       skills,
       persona: input.persona,
+      arabicInvite: input.arabicInvite,
       degraded: input.degraded ?? [],
       channel: input.channel ?? "whatsapp",
     }),

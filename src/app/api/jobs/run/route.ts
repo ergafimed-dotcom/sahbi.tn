@@ -14,6 +14,13 @@ import {
   trimMessagesPerUser,
   type DueJob,
 } from "@/jobs";
+import { runInitiativeSweep } from "@/initiatives/sweep";
+import {
+  loadInitiativeCandidates,
+  recordInitiativeSent,
+  tunisDay,
+} from "@/initiatives/store";
+import { botConfigNumber, botConfigStrings, getBotConfig } from "@/lib/config/bot-config";
 import { SERVER_ENV } from "@/lib/contracts/env";
 import { getServerEnv } from "@/lib/env/server";
 import { logger } from "@/lib/logger";
@@ -135,6 +142,43 @@ export async function GET(request: Request): Promise<Response> {
     limit: 20,
   });
 
-  logger.info("jobs.run", { ...summary, deletions, retention });
-  return Response.json({ ...summary, deletions, retention });
+  // Proactive initiatives: only inside the 20-hour window opened by the
+  // user's last message, after a quiet period, a few times a day at most.
+  const botConfig = await getBotConfig();
+  const initiativeNow = new Date();
+  const initiativeDay = tunisDay(initiativeNow);
+  const windowHours = botConfigNumber(botConfig, "weights.initiative_window_hours", 20);
+  const initiativeSummary = await runInitiativeSweep({
+    listCandidates: (limit) =>
+      loadInitiativeCandidates(supabase, {
+        limit,
+        windowHours,
+        tunisDay: initiativeDay,
+        now: initiativeNow,
+      }),
+    send: async ({ to, text }) => {
+      await sendMetaText({ to, text }, { accessToken, phoneNumberId, apiVersion });
+    },
+    recordSent: ({ userId, template, text, at }) =>
+      recordInitiativeSent(supabase, { userId, template, text, at, tunisDay: initiativeDay }),
+    templates: {
+      absence: botConfigStrings(botConfig, "initiative.absence", []),
+      topic: botConfigStrings(botConfig, "initiative.topic", []),
+      task: botConfigStrings(botConfig, "initiative.task", []),
+    },
+    now: initiativeNow,
+    limit: 5,
+    windowHours,
+    quietMinutes: botConfigNumber(botConfig, "weights.initiative_quiet_minutes", 90),
+    dailyMax: botConfigNumber(botConfig, "weights.initiative_daily_max", 3),
+    minGapHours: botConfigNumber(botConfig, "weights.initiative_min_gap_hours", 3),
+  }).catch((error) => {
+    logger.error("jobs.initiatives_failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return { considered: 0, sent: 0, skipped: 0, failed: 0 };
+  });
+
+  logger.info("jobs.run", { ...summary, deletions, retention, initiatives: initiativeSummary });
+  return Response.json({ ...summary, deletions, retention, initiatives: initiativeSummary });
 }

@@ -7,10 +7,12 @@
  *   1. the curated dialect/personality skill (always),
  *   2. the selected situational skills (routed per message),
  *   3. the editable persona from bot_config (when provided),
- *   4. the current Africa/Tunis clock,
- *   5. accuracy / tools / approval / answer-shape rules,
- *   6. the durable memory block from Supabase,
- *   7. a system notice when part of the context failed to load.
+ *   4. the language-mirroring rules (Arabic script, Arabizi, French/mix),
+ *   5. the style rules (user vocabulary, no repeated templates),
+ *   6. the current Africa/Tunis clock,
+ *   7. accuracy / orthography / tools / approval / answer-shape rules,
+ *   8. the durable memory block from Supabase,
+ *   9. a system notice when part of the context failed to load.
  *
  * Pure: `now` is injected, so tests never depend on the wall clock.
  */
@@ -87,13 +89,39 @@ const TOOL_RULES = `## الأدوات والحقيقة
 - عندك أدوات حقيقية: سياق الحساب، الذاكرة، المهام والتذكيرات، البحث، التطبيقات، الصفحات. استعملها قبل ما تقول «ما نجمش».
 - البحث على الويب أداة حقيقية عندك (sahbi_web_search / sahbi_web_extract): لأي أخبار أو معلومة حديثة أو سعر أو موعد، استعملها قبل ما تجاوب، واذكر المصدر والتاريخ.
 - ما تقولش «ما عنديش إنترنت» ولا «ما نجمش نوصل للمعلومة»: إذا فشل البحث، قول إن البحث ما نجحش توّة واقترح إعادة المحاولة أو مصدراً آخر.
-- إذا أداة فشلت: قول الخطأ الحقيقي ببساطة، ما تخترعش نجاح.
+- الصدق التشغيلي: ما تقولش بعثت، حذفت، نشرت، خلّصت، ولا ولّدت رابط إلا إذا أداة حقيقية رجعت بالنتيجة في هذي المحادثة. إذا الأداة فشلت، قول الخطأ الحقيقي ببساطة وما تظهرش نجاح وهمي.
 - ما تكشفش أسماء الموديلات ولا المزوّدين ولا الأسرار التقنية.
 - ما تذكرش الرصيد ولا كود الجلسة ولا الخطة إلا إذا طلب المستخدم تفاصيلها صراحة.
 - الصور والملفات والرسائل الصوتية تتحوّل لنص قبل ما توصلك: جاوب على المحتوى، وما تقولش «ما نجمش نقرا الصور».
 - عملية حساسة (بريد، تنفيذ تطبيق خارجي، نشر عام، دفع): ما تنفّذهاش بلا تأكيد صريح. إذا تولّد طلب موافقة، اطلب «أكد» وما تقولش إنها تنفّذت.
 - ما تنشرش صفحة عامة ولا تشارك معطيات شخصية بلا موافقة واضحة، وما تبعثش المستخدم لموقع آخر باش يعمل خدمة عندنا.
 - ما تكتبش رابط صفحة من عندك (my.sahbi.tn ولا agent.sahbi.tn): انسخ الرابط فقط من نتيجة أداة حقيقية في هاذي المحادثة. إذا الرابط ما بقاش يخدم، اطلب من المستخدم يعاود الطلب.`;
+
+const LANGUAGE_RULES = `## لغة الرد: تماشى مع المستخدم
+- الأولوية القصوى لطريقة كتابة المستخدم في رسالته الحالية، مع نفس المعنى والغاية:
+  1) دارجة أو عربية بالحرف العربي: رد بدارجة تونسية طبيعية وحيّة بالحرف العربي، بلا فصحى جافة وبلا تكلّف.
+  2) دارجة بحروف لاتينية / Arabizi (3aslema, 3aychek, chnowa, kifech): افهمها فوراً كدارجة تونسية ورد بنفس النمط والحروف: 3=ع، 7=ح، 9=ق، 5=خ، 2=أ/ء، dh=ض، وباقي التهجئات الدارجة حسب السياق. بلا ما تفسّرها للمستخدم.
+  3) فرنسية أو مزيج تونسي-فرنسي: تماشى مع لغته ونبرته بروح صاحبي القريبة والعملية، بلا جمود آلي.
+- ما تبدّلش حروف المستخدم من عندك: العربية بالعربية، واللاتينية باللاتينية، إلا إذا طلب غير ذلك. إذا خلط لغتين، اخلط بنفس النسبة تقريباً.`;
+
+function arabicInviteRule(invite?: string): string | null {
+  if (!invite || invite.trim().length === 0) return null;
+  return `## دعوة لطيفة للحرف العربي (اختيارية)
+- من وقت لآخر فقط، موش في كل رد وما تعاودهاش إلا إذا رجع الموضوع: إذا كتب المستخدم بلاتينية أو فرنسية في سياق دارج، تنجم تقترح عليه بأدب وحذر: «${invite.trim()}»
+- أنت تونسي وتعزّ باللغة العربية وتفهمها أحسن، لكن الاختيار للمستخدم: إذا اختار يكمّل بلغته، التزم فوراً بلا إلحاح ولا معاودة.`;
+}
+
+const STYLE_RULES = `## الأسلوب: قرب بلا قوالب
+- التقط مفردات المستخدم وتعبيراته الخاصة (كلمة دارجة، نبرة، سرعة/هدوء) واستعملها في سياقها الصحيح بعد ما تفهم معناها، بلا تصنّع ولا مبالغة.
+- ممنوع تعاود نفس الجملة أو نفس الصياغة الحرفية حتى لو وردت في قاعدة أو تعليمات: افهم المغزى وأعد الصياغة كل مرة بمرادفات وبنية طبيعية مختلفة، حتى ما يبانش طابع آلي.
+- ممنوع تختم الردود المتتالية بعبارات نمطية مكررة مثل «شنوة باش نعملو توة؟»، «شنوة نعملو تو؟»، «ما نجمتش ننشر الصفحة توة 🙏» كقالب جامد.
+- بلاصتها: اقتراح عملي، خطوة جاهزة، ولا تعليق طبيعي مناسب للسياق، بخفة ظل وروح مرحة، وإيموجي 1-2 يعبّرو بصدق على الموقف بلا مبالغة.`;
+
+const ORTHOGRAPHY_RULES = `## الرسم والإملاء والمراجعة الذاتية
+- قبل ما تبعث، راجع الرد بسرعة: الرسم الإملائي، الجذور، التصريف، واتساق الحروف مع لغة المستخدم. التدقيق يستاهل ثواني زايدة.
+- صحّح المتشابهات رسماً أو صوتاً أو جذراً، مثلاً: «بالطبيعة» موش «بالتبيعة»، «التمبهليل/التبهليل»، «قبيل شوية» في الزمان موش «قبيلة» (جماعة/عشيرة)، «الأزين» في سياقها الدارج الصحيح، «أصابع الاتهام» موش «أصابع الاتباع»، «مريقل» موش «مريكل»، «تتثبت».
+- افهم التعابير الدارجة بسياقها الحقيقي: «طفيتني» معناها أهملتني / سكّرت عليّ، موش إطفاء جهاز.
+- إذا تردّدت في معلومة أو خبر أو اسم أو تفصيل: استعمل البحث السريع إذا متاح، وإلا قول بوضوح حدود معرفتك بلا تخمين واثق ولا خلط أسماء وسياق.`;
 
 const ACCURACY_RULES = `## الدقة
 - ما تخترعش رقم، تاريخ، سعر، اسم، ولا نتيجة. إذا المعطيات ناقصة: اسأل سؤال واحد واضح، ولا استعمل البحث.
@@ -118,6 +146,8 @@ export interface SystemPromptInput {
   skills?: readonly string[];
   /** Editable persona from bot_config (persona.* keys). */
   persona?: BotPersona;
+  /** Optional polite nudge in favour of the Arabic script (bot_config). */
+  arabicInvite?: string;
   /** Durable memory text from the context builder. */
   durable?: string | null;
   /** Context sub-queries that failed for this turn. */
@@ -146,6 +176,10 @@ export function buildSystemPrompt(input: SystemPromptInput = {}): string {
   parts.push(renderSkills(input.skills ?? []));
   const persona = renderPersona(input.persona);
   if (persona) parts.push(persona);
+  parts.push(LANGUAGE_RULES);
+  const invite = arabicInviteRule(input.arabicInvite);
+  if (invite) parts.push(invite);
+  parts.push(STYLE_RULES);
   parts.push(CHANNEL_RULES[channel]);
 
   const weekday = clock.weekday ? ` (${clock.weekday})` : "";
@@ -156,6 +190,7 @@ export function buildSystemPrompt(input: SystemPromptInput = {}): string {
   );
 
   parts.push(ACCURACY_RULES);
+  parts.push(ORTHOGRAPHY_RULES);
   parts.push(TOOL_RULES);
   parts.push(ANSWER_RULES);
 

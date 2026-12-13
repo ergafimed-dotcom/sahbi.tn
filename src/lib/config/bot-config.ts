@@ -36,6 +36,20 @@ export const DEFAULT_BOT_CONFIG: Record<string, unknown> = {
     "صديقك فتح حساب بكودك: +{amount} نقطة. باقي {remaining} دعوات في Free.",
   "copy.referral_capped":
     "وصلت للحد 4 أصدقاء في Free (220 نقطة كحد أقصى). للمزيد بدّل لـ Pro.",
+  "copy.arabic_invite":
+    "بالمناسبة، تحب تكتبلي بالحروف العربية؟ أنا تونسي ونفهم الدارجة العربية أحسن، وإذا تحب تكمّل بلغتك عادي، نتبعك 😄",
+  "initiative.absence": [
+    "يا {name}، وينك اليومين هاذي؟ 😄 إذا تحب نعاونك في حاجة، أنا هنا.",
+    "يا {name}، ما سمعتش خبرك من شوية. كي ترجع، قلّي شنوة الجديد ولا خلّيني نذكّرك بحاجة.",
+  ],
+  "initiative.topic": [
+    "يا {name}، نتفكر آخر حاجة حكينا عليها: {topic}. تحب نكمّلوها ولا نبدلو الموضوع؟",
+    "يا {name}، رجعت نتفكر «{topic}». إذا مازال يهمّك، نجم نعاونك فيه توة.",
+  ],
+  "initiative.task": [
+    "يا {name}، {task} مازالت مفتوحة عندك. تحب نذكّرك بيها ولا نأجلها؟",
+    "يا {name}، فكرة صغيرة: {task} — نكمّلوها اليوم ولا نشوفوها من بعد؟",
+  ],
   "plan.free.pitch":
     "Free: 120 نقطة، محادثة تونسية، تذكيرات ومهام بسيطة، ملاحظات ومساعدة سريعة.",
   "plan.pro.pitch":
@@ -50,6 +64,10 @@ export const DEFAULT_BOT_CONFIG: Record<string, unknown> = {
   "weights.free_credit_cap": 220,
   "weights.credits_per_1k_tokens": 1,
   "weights.low_credit_threshold": 10,
+  "weights.initiative_window_hours": 20,
+  "weights.initiative_quiet_minutes": 90,
+  "weights.initiative_daily_max": 3,
+  "weights.initiative_min_gap_hours": 3,
 };
 
 const CACHE_TTL_MS = 60_000;
@@ -111,6 +129,23 @@ export function botConfigNumber(
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
 
+/** String or array-of-strings setting, with a safe fallback. */
+export function botConfigStrings(
+  config: Record<string, unknown>,
+  key: string,
+  fallback: readonly string[],
+): string[] {
+  const value = config[key];
+  if (Array.isArray(value)) {
+    const strings = value.filter(
+      (item): item is string => typeof item === "string" && item.trim().length > 0,
+    );
+    if (strings.length > 0) return strings;
+  }
+  if (typeof value === "string" && value.trim().length > 0) return [value];
+  return [...fallback];
+}
+
 export function botPersona(config: Record<string, unknown>): BotPersona {
   const text = (key: string): string | undefined => {
     const value = config[key];
@@ -138,6 +173,7 @@ export function botCopy(config: Record<string, unknown>): BotCopy {
     upsell: text("copy.upsell"),
     referralReward: text("copy.referral_reward"),
     referralCapped: text("copy.referral_capped"),
+    arabicInvite: text("copy.arabic_invite"),
   };
 }
 

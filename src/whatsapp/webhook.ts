@@ -21,6 +21,7 @@ import {
   type MetaInboundMessage,
 } from "./meta";
 import { readBeforeTypingMs } from "./rhythm";
+import { DELIVERY_FAILURE_REPLIES, pickVariant } from "@/lib/reply-variants";
 
 export const MAX_WEBHOOK_BYTES = 1_000_000;
 
@@ -688,7 +689,7 @@ export async function handleMetaWebhook(
               () =>
                 deps.sender.send({
                   to: phone,
-                  text: "Samahni, ma najamch nbe3thelek el taswira taw. A3awed jarreb ba3d chweya 🙏",
+                  text: pickVariant(DELIVERY_FAILURE_REPLIES),
                 }),
               "whatsapp.send_failed",
             );

@@ -61,6 +61,11 @@ import { callTool } from "@/mcp/tools";
 import { runBrainTurn } from "@/brain";
 import { brainToolDeclarations, executeBrainTool } from "@/brain/tools";
 import {
+  IMAGE_FAILURE_REPLIES,
+  PUBLISH_FAILURE_REPLIES,
+  pickVariant,
+} from "@/lib/reply-variants";
+import {
   aiTargets,
   describeAttempts,
   generateTextWithFallback,
@@ -495,7 +500,7 @@ export async function POST(request: Request): Promise<Response> {
         logger.warn("whatsapp.image_generation_failed", {
           error: error instanceof Error ? error.message : String(error),
         });
-        const reply = "Samahni, ma najamch na3mel el taswira taw 🙏 A3awed jarreb ba3d chweya.";
+        const reply = pickVariant(IMAGE_FAILURE_REPLIES);
         await remember();
         return { kind: "text", text: reply };
       }
@@ -517,7 +522,7 @@ export async function POST(request: Request): Promise<Response> {
           logger.warn("whatsapp.long_answer_publish_failed", {
             error: error instanceof Error ? error.message : String(error),
           });
-          return "ما نجمتش ننشر الصفحة توة 🙏 عاود الطلب بعد شوية.";
+          return pickVariant(PUBLISH_FAILURE_REPLIES);
         }
       };
 
@@ -1061,7 +1066,7 @@ export async function POST(request: Request): Promise<Response> {
           logger.warn("whatsapp.page_publish_failed", {
             error: error instanceof Error ? error.message : String(error),
           });
-          return finish("ما نجمتش ننشر الصفحة توة 🙏 عاود بعد شوية ولا بدّل الطلب.");
+          return finish(pickVariant(PUBLISH_FAILURE_REPLIES));
         }
       }
 
@@ -1438,6 +1443,7 @@ export async function POST(request: Request): Promise<Response> {
       // routed Tunisian skills, live Tunis clock, durable memory and the
       // short-follow-up pointer. Unit tested without Meta/Gemini.
       const botConfig = await getBotConfig();
+      const copy = botCopy(botConfig);
       const { systemPrompt, userMessage } = buildBrainPrompt({
         text,
         quotedText,
@@ -1445,6 +1451,7 @@ export async function POST(request: Request): Promise<Response> {
         durable: context.durable,
         degraded: context.degraded,
         persona: botPersona(botConfig),
+        arabicInvite: copy.arabicInvite,
         channel: "whatsapp",
       });
       // ONE brain: native function calling + internal tools + the durable
