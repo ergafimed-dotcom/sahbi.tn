@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 
+import { DEFAULT_BOT_CONFIG } from "@/lib/config/bot-config";
+
 import { buildSystemPrompt, renderPersona } from "../system-prompt";
 
 describe("persona from bot_config", () => {
@@ -22,5 +24,13 @@ describe("persona from bot_config", () => {
       persona: { identity: "أنا Sahbi التونسي." },
     });
     expect(prompt).toContain("أنا Sahbi التونسي.");
+  });
+
+  it("keeps the zero-credit copy free of over-promises", () => {
+    const copy = String(DEFAULT_BOT_CONFIG["copy.out_of_credits"]);
+    expect(copy).not.toContain("بلا حدود");
+    expect(copy).toContain("sahbi.tn/tarifs");
+    expect(copy).toContain("Pro");
+    expect(copy).toContain("Studio Pro");
   });
 });

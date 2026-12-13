@@ -40,6 +40,7 @@ import {
 import { getAccountStore } from "@/lib/accounts";
 import { botCopy, botConfigNumber, botPersona, getBotConfig } from "@/lib/config/bot-config";
 import {
+  canReplyAtZeroCredits,
   canUseFeature,
   canUseTool,
   FEATURE_LABELS,
@@ -521,6 +522,13 @@ export async function POST(request: Request): Promise<Response> {
       };
 
       const memoryCommand = parseMemoryCommand(text);
+
+      // Balance gate, FIRST: at zero credits every reply is blocked, including
+      // the deterministic fast paths (friendship, reminders, memory...).
+      // Account deletion is the only exception: no model call, and a right.
+      if (account && account.credits < 1 && !canReplyAtZeroCredits(memoryCommand?.kind)) {
+        return finish(await outOfCreditsText());
+      }
 
       // File analysis already happened in the media pipeline (webhook):
       // answer it directly, no second model call, no accidental branch.
@@ -1410,12 +1418,6 @@ export async function POST(request: Request): Promise<Response> {
         return finish(
           `باش نربطلك تطبيق، قولي اسمه: ${INTEGRATION_PROVIDERS.join(", ")}.\nمثال: «اربط Canva». وأنا نتأكد من الحالة الحقيقية في Composio قبل ما نقلّك مربوط.`,
         );
-      }
-
-      // Balance gate: every model turn costs at least one credit. The
-      // deterministic flows above still work at zero, the brain does not.
-      if (account && account.credits < 1) {
-        return finish(await outOfCreditsText());
       }
 
       // Unified memory: Supabase is the only source of truth. Short-term

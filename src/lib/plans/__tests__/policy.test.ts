@@ -7,6 +7,7 @@ import {
 } from "@/lib/contracts/plans";
 
 import {
+  canReplyAtZeroCredits,
   canUseFeature,
   canUseTool,
   featureForTool,
@@ -74,5 +75,16 @@ describe("plan policy", () => {
     expect(isLowOnCredits({ plan: "free", credits: 5 })).toBe(true);
     expect(isLowOnCredits({ plan: "free", credits: 0 })).toBe(false);
     expect(isLowOnCredits({ plan: "free", credits: 50 })).toBe(false);
+  });
+
+  it("blocks every reply at zero credits except account deletion", () => {
+    expect(canReplyAtZeroCredits("deletion_cancel")).toBe(true);
+    expect(canReplyAtZeroCredits("account_delete_request")).toBe(true);
+    expect(canReplyAtZeroCredits("account_delete_confirm")).toBe(true);
+    expect(canReplyAtZeroCredits("messages_delete_confirm")).toBe(true);
+    expect(canReplyAtZeroCredits("remember")).toBe(false);
+    expect(canReplyAtZeroCredits("task")).toBe(false);
+    expect(canReplyAtZeroCredits(null)).toBe(false);
+    expect(canReplyAtZeroCredits(undefined)).toBe(false);
   });
 });

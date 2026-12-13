@@ -81,6 +81,23 @@ export interface PlanContext {
   credits: number;
 }
 
+/**
+ * At zero credits every reply is blocked, including the deterministic fast
+ * paths. Account deletion stays available: it costs no model call and is a
+ * right, not a feature.
+ */
+const ZERO_CREDIT_COMMANDS: ReadonlySet<string> = new Set([
+  "deletion_cancel",
+  "account_delete_request",
+  "account_delete_confirm",
+  "messages_delete_request",
+  "messages_delete_confirm",
+]);
+
+export function canReplyAtZeroCredits(commandKind: string | null | undefined): boolean {
+  return commandKind ? ZERO_CREDIT_COMMANDS.has(commandKind) : false;
+}
+
 export function hasCredits(context: PlanContext): boolean {
   return context.credits > 0;
 }

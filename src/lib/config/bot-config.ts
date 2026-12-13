@@ -27,7 +27,7 @@ export const DEFAULT_BOT_CONFIG: Record<string, unknown> = {
   "copy.low_credits":
     "باقيلك {credits} نقطة برك. إذا تحب تكمّل اشحن من sahbi.tn/tarifs ولا بدّل لـ Pro.",
   "copy.out_of_credits":
-    "الرصيد متاعك كمّل (0 نقطة). تنجّم تشحن من sahbi.tn/tarifs ولا تختار باقة Pro باش تكمّل بلا حدود.",
+    "الرصيد متاعك كمّل يا صاحبي (0 نقطة). باش تكمّل: اشحن نقاط من sahbi.tn/tarifs، ولا بدّل لباقة Pro ولا Studio Pro. أنا هنا كي ترجع 😎",
   "copy.feature_locked":
     "الميزة هاذي في الباقات المدفوعة. في Free عندك المحادثة، التذكيرات والمهام البسيطة، والملاحظات. تحب تفتحها؟ شوف sahbi.tn/tarifs.",
   "copy.upsell":
