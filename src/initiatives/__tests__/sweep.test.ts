@@ -16,6 +16,7 @@ function candidate(overrides: Partial<InitiativeCandidate> = {}): InitiativeCand
     lastSentAt: null,
     sentToday: 0,
     lastTemplate: null,
+    paused: false,
     name: "محمد",
     topic: "الفاتورة",
     task: null,
@@ -52,13 +53,14 @@ describe("runInitiativeSweep", () => {
     expect(recorded).toEqual(["user-1:topic:0"]);
   });
 
-  it("skips outside the 20-hour window, at the cap, or without credits", async () => {
+  it("skips outside the 20-hour window, at the cap, when paused, or without credits", async () => {
     const summary = await runInitiativeSweep({
       listCandidates: async () => [
         candidate({ userId: "stale", lastUserMessageAt: hoursAgo(21) }),
         candidate({ userId: "capped", sentToday: 3 }),
         candidate({ userId: "broke", credits: 0 }),
         candidate({ userId: "busy", lastMessageAt: hoursAgo(0.2) }),
+        candidate({ userId: "paused", paused: true }),
       ],
       send: async () => {
         throw new Error("must not send");
@@ -68,7 +70,27 @@ describe("runInitiativeSweep", () => {
       now: NOW,
     });
 
-    expect(summary).toEqual({ considered: 4, sent: 0, skipped: 4, failed: 0 });
+    expect(summary).toEqual({ considered: 5, sent: 0, skipped: 5, failed: 0 });
+  });
+
+  it("does nothing when the global switch is off", async () => {
+    let listed = false;
+    const summary = await runInitiativeSweep({
+      listCandidates: async () => {
+        listed = true;
+        return [candidate()];
+      },
+      send: async () => {
+        throw new Error("must not send");
+      },
+      recordSent: async () => undefined,
+      templates: TEMPLATES,
+      now: NOW,
+      enabled: false,
+    });
+
+    expect(summary).toEqual({ considered: 0, sent: 0, skipped: 0, failed: 0 });
+    expect(listed).toBe(false);
   });
 
   it("keeps going when one send fails", async () => {

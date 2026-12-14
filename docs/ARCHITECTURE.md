@@ -301,6 +301,7 @@ duration, memory commands, reminders, image generation, e-mail preview +
 | `0023_paid_plan_perks_and_usage_floor.sql` | paid-only app linking / extra sessions, clamped usage charge, current prices |
 | `0024_out_of_credits_copy.sql` | natural Darja for the zero-credit message |
 | `0025_initiatives_and_style_config.sql` | initiative bookkeeping table, sweep index, initiative/style bot_config |
+| `0026_initiative_controls.sql` | per-conversation pause, global switch, dashboard index |
 
 All tables have RLS enabled with no policies: only the service role can read or
 write.

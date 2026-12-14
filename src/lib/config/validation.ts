@@ -8,7 +8,7 @@
 
 import { DEFAULT_BOT_CONFIG } from "./defaults";
 
-export type ConfigKind = "text" | "list" | "number";
+export type ConfigKind = "text" | "list" | "number" | "boolean";
 
 export type ConfigCategory =
   | "persona"
@@ -56,6 +56,7 @@ export function configCategory(key: string): ConfigCategory {
 
 export function configKind(defaultValue: unknown): ConfigKind {
   if (typeof defaultValue === "number") return "number";
+  if (typeof defaultValue === "boolean") return "boolean";
   if (Array.isArray(defaultValue)) return "list";
   return "text";
 }
@@ -65,7 +66,7 @@ export function isKnownConfigKey(key: string): boolean {
 }
 
 export type ConfigValidation =
-  | { ok: true; value: string | number | string[] }
+  | { ok: true; value: string | number | boolean | string[] }
   | { ok: false; error: string };
 
 const MAX_TEXT = 4000;
@@ -83,6 +84,13 @@ export function validateConfigValue(key: string, value: unknown): ConfigValidati
   if (kind === "number") {
     if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
       return { ok: false, error: "Nombre positif attendu." };
+    }
+    return { ok: true, value };
+  }
+
+  if (kind === "boolean") {
+    if (typeof value !== "boolean") {
+      return { ok: false, error: "Booléen attendu (true / false)." };
     }
     return { ok: true, value };
   }

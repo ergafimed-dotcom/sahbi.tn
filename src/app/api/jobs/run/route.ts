@@ -168,6 +168,7 @@ export async function GET(request: Request): Promise<Response> {
     },
     now: initiativeNow,
     limit: 5,
+    enabled: botConfig["initiative.enabled"] !== false,
     windowHours,
     quietMinutes: botConfigNumber(botConfig, "weights.initiative_quiet_minutes", 90),
     dailyMax: botConfigNumber(botConfig, "weights.initiative_daily_max", 3),

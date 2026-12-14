@@ -20,6 +20,8 @@ export interface InitiativeCandidate {
   lastSentAt: string | null;
   sentToday: number;
   lastTemplate: string | null;
+  /** Stopped from the admin dashboard for this conversation. */
+  paused: boolean;
   name: string | null;
   /** Last user message excerpt for the topic template. */
   topic: string | null;
@@ -39,6 +41,8 @@ export interface InitiativeSweepDeps {
   templates: InitiativeTemplates;
   now?: Date;
   limit?: number;
+  /** Global switch from bot_config; false stops the whole sweep. */
+  enabled?: boolean;
   windowHours?: number;
   quietMinutes?: number;
   dailyMax?: number;
@@ -62,6 +66,10 @@ function seedFor(userId: string, now: Date): number {
 export async function runInitiativeSweep(
   deps: InitiativeSweepDeps,
 ): Promise<InitiativeSweepSummary> {
+  if (deps.enabled === false) {
+    return { considered: 0, sent: 0, skipped: 0, failed: 0 };
+  }
+
   const now = deps.now ?? new Date();
   const candidates = await deps.listCandidates(deps.limit ?? 10);
   const summary: InitiativeSweepSummary = {
@@ -84,7 +92,7 @@ export async function runInitiativeSweep(
       minGapHours: deps.minGapHours,
     });
 
-    if (candidate.credits < 1 || !allowed) {
+    if (candidate.credits < 1 || candidate.paused || !allowed) {
       summary.skipped += 1;
       continue;
     }

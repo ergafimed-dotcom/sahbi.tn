@@ -42,6 +42,7 @@ function parseDraft(kind: ConfigKind, raw: string): unknown {
     const value = Number(raw.replace(",", "."));
     return Number.isFinite(value) ? value : raw;
   }
+  if (kind === "boolean") return raw === "true";
   if (kind === "list") {
     return raw
       .split("\n")
@@ -55,6 +56,8 @@ function kindLabel(kind: ConfigKind): string {
   switch (kind) {
     case "number":
       return "nombre";
+    case "boolean":
+      return "booléen";
     case "list":
       return "liste";
     default:
@@ -359,6 +362,18 @@ export function AdminConfigPanel() {
                         dir="auto"
                         className="mt-2 w-full rounded-xl border-2 border-[var(--fg)]/20 bg-[var(--bg)] px-3 py-2 text-xs font-bold outline-none transition focus:border-[var(--fg)]"
                       />
+                    ) : kind === "boolean" ? (
+                      <select
+                        id={inputId}
+                        value={drafts[row.key] ?? "true"}
+                        onChange={(event) =>
+                          setDrafts((current) => ({ ...current, [row.key]: event.target.value }))
+                        }
+                        className="mt-2 w-full rounded-full border-2 border-[var(--fg)]/20 bg-[var(--bg)] px-3 py-2 text-xs font-bold outline-none transition focus:border-[var(--fg)]"
+                      >
+                        <option value="true">Activé</option>
+                        <option value="false">Désactivé</option>
+                      </select>
                     ) : (
                       <input
                         id={inputId}

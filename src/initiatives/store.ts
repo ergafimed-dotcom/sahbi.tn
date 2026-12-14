@@ -34,6 +34,7 @@ interface InitiativeRow {
   sent_today: number;
   day: string;
   last_template: string | null;
+  paused: boolean;
 }
 
 export async function loadInitiativeCandidates(
@@ -80,7 +81,7 @@ export async function loadInitiativeCandidates(
   const [initiativeRes, nameRes, taskRes, identityRes] = await Promise.all([
     admin
       .from("conversation_initiatives")
-      .select("user_id, last_sent_at, sent_today, day, last_template")
+      .select("user_id, last_sent_at, sent_today, day, last_template, paused")
       .in("user_id", ids),
     admin
       .from("preferences")
@@ -161,6 +162,7 @@ export async function loadInitiativeCandidates(
         lastSentAt: row?.last_sent_at ?? null,
         sentToday: row && row.day === options.tunisDay ? row.sent_today : 0,
         lastTemplate: row?.last_template ?? null,
+        paused: row?.paused ?? false,
         name: names.get(id) ?? null,
         topic: last.topic,
         task: tasks.get(id) ?? null,

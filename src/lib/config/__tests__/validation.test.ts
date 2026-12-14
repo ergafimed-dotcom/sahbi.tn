@@ -65,6 +65,16 @@ describe("validateConfigValue", () => {
     expect(validateConfigValue("weights.initiative_window_hours", Number.NaN).ok).toBe(false);
   });
 
+  it("accepts a boolean switch and rejects strings", () => {
+    expect(configKind(DEFAULT_BOT_CONFIG["initiative.enabled"])).toBe("boolean");
+    expect(validateConfigValue("initiative.enabled", false)).toEqual({
+      ok: true,
+      value: false,
+    });
+    expect(validateConfigValue("initiative.enabled", "true").ok).toBe(false);
+    expect(validateConfigValue("initiative.enabled", 1).ok).toBe(false);
+  });
+
   it("rejects unknown keys", () => {
     expect(validateConfigValue("persona.hack", "x").ok).toBe(false);
   });
