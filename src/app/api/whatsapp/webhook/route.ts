@@ -48,7 +48,7 @@ import {
   fillTemplate,
   type PlanFeature,
 } from "@/lib/plans/policy";
-import { PLAN_DEFINITIONS, type AccountPlan } from "@/lib/contracts/plans";
+import { PLAN_DEFINITIONS, IMAGE_CREDIT_COSTS, type AccountPlan } from "@/lib/contracts/plans";
 import { createSupabaseApprovalService, createSupabaseMemoryService } from "@/memory";
 import { CONTEXT_MESSAGE_LIMIT, buildTurnContext } from "@/lib/context/builder";
 import {
@@ -128,6 +128,7 @@ import {
   sendMetaText,
   sendMetaTypingIndicator,
   uploadMetaMedia,
+  wantsHighResolution,
 } from "@/whatsapp";
 
 export const runtime = "nodejs";
@@ -268,7 +269,7 @@ export async function POST(request: Request): Promise<Response> {
   /** Plan and balance of the account behind a WhatsApp number (null = unknown). */
   const accountContext = async (
     phone: string,
-  ): Promise<{ plan: AccountPlan; credits: number } | null> => {
+  ): Promise<{ code: string; plan: AccountPlan; credits: number } | null> => {
     try {
       const { data: ident } = await getSupabaseAdmin()
         .from("account_identities")
@@ -280,6 +281,7 @@ export async function POST(request: Request): Promise<Response> {
       const summary = await (await getAccountStore()).get(code);
       if (!summary) return null;
       return {
+        code,
         plan: summary.account.plan ?? "free",
         credits: summary.account.credits,
       };
@@ -444,14 +446,16 @@ export async function POST(request: Request): Promise<Response> {
       const intent = parseImageRequest(text);
       if (!intent) return null;
 
-      // Credits first, then the plan: image generation is a paid feature.
+      // Standard images are Free (a normal credit cost); HD is a paid perk.
       const account = await accountContext(phone);
+      const hd = wantsHighResolution(text);
+      const imageCost = hd ? IMAGE_CREDIT_COSTS.hd : IMAGE_CREDIT_COSTS.standard;
       if (account) {
-        if (account.credits < 1) {
+        if (account.credits < imageCost) {
           return { kind: "text", text: await outOfCreditsText() };
         }
-        if (!canUseFeature(account.plan, "image")) {
-          return { kind: "text", text: await lockedText("image") };
+        if (hd && !canUseFeature(account.plan, "image-hd")) {
+          return { kind: "text", text: await lockedText("image-hd") };
         }
       }
 
@@ -488,13 +492,29 @@ export async function POST(request: Request): Promise<Response> {
         // Canva is connected per user through Composio (their own account,
         // executed by the agent tools). Never a shared/global token here:
         // WhatsApp image requests use the built-in generator only.
-        const image = await generateImage({ prompt, timeoutMs: 45_000 });
+        const image = await generateImage({
+          prompt,
+          quality: hd ? "hd" : "standard",
+          timeoutMs: 45_000,
+        });
+        // The image exists: charge its fixed cost, never block the send.
+        if (account) {
+          try {
+            await (await getAccountStore()).charge(
+              account.code,
+              imageCost,
+              hd ? "Image HD" : "Image standard",
+            );
+          } catch {
+            // Billing must never lose the image.
+          }
+        }
         await remember();
         return {
           kind: "image",
           bytes: image.bytes,
           mimeType: image.mimeType,
-          caption: "هاك الصورة 😎",
+          caption: hd ? "هاك الصورة HD 😎 (−5 نقاط)" : "هاك الصورة 😎 (−2 نقاط)",
         };
       } catch (error) {
         logger.warn("whatsapp.image_generation_failed", {
@@ -1452,6 +1472,7 @@ export async function POST(request: Request): Promise<Response> {
         degraded: context.degraded,
         persona: botPersona(botConfig),
         arabicInvite: copy.arabicInvite,
+        plan: account?.plan ?? "free",
         channel: "whatsapp",
       });
       // ONE brain: native function calling + internal tools + the durable
@@ -1608,15 +1629,10 @@ export async function POST(request: Request): Promise<Response> {
           lower.startsWith("text/") || lower === "application/json" || lower === "application/csv";
         const isPdf = lower === "application/pdf";
         const isImage = lower.startsWith("image/");
-        const isVideo = lower.startsWith("video/");
-        // Images and video are paid features; the text/PDF path stays free.
+        // Reading what the user sends (image, PDF, text, voice) is Free: it is
+        // ordinary credit consumption, never a paid feature.
         const account = await accountContext(phone);
-        if (account) {
-          if (account.credits < 1) return await outOfCreditsText();
-          if ((isImage || isVideo) && !canUseFeature(account.plan, isVideo ? "video" : "image")) {
-            return await lockedText(isVideo ? "video" : "image");
-          }
-        }
+        if (account && account.credits < 1) return await outOfCreditsText();
         if (!isText && !isPdf && !isImage) {
           return `ما نجمش نقرا الملف «${filename ?? mimeType}» توة. نقرا PDF, JPG, PNG, TXT. حوّلو PDF ولا ابعت النص.`;
         }

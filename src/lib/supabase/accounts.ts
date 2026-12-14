@@ -87,6 +87,14 @@ export function createSupabaseAccountStore(): AccountStore {
       return { summary: updated, cost: creditsForTokens(safeTokens) };
     },
 
+    async charge(code, credits, label) {
+      return rpc<AccountSummary>("charge_account", {
+        p_code: code,
+        p_credits: credits,
+        p_label: label,
+      });
+    },
+
     async adjustCredits(code, change) {
       return rpc<AccountSummary>("admin_adjust_credits", {
         p_code: code,

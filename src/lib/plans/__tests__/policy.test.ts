@@ -21,12 +21,20 @@ describe("plan policy", () => {
     expect(canUseFeature("free", "chat")).toBe(true);
     expect(canUseFeature("free", "reminders")).toBe(true);
     expect(canUseFeature("free", "tasks")).toBe(true);
-    expect(canUseFeature("free", "image")).toBe(false);
+    // Reading what the user sends is Free, and so are standard images
+    // and pages (including small interactive ones).
+    expect(canUseFeature("free", "media-read")).toBe(true);
+    expect(canUseFeature("free", "image")).toBe(true);
+    expect(canUseFeature("free", "page-publish")).toBe(true);
+    // HD images, video, deep search, account linking and extra sessions
+    // stay paid.
+    expect(canUseFeature("free", "image-hd")).toBe(false);
     expect(canUseFeature("free", "video")).toBe(false);
     expect(canUseFeature("free", "deep-search")).toBe(false);
     expect(canUseFeature("free", "account-linking")).toBe(false);
     expect(canUseFeature("free", "extra-session")).toBe(false);
-    expect(canUseFeature("pro", "image")).toBe(true);
+    expect(canUseFeature("pro", "image-hd")).toBe(true);
+    expect(canUseFeature("pro", "video")).toBe(true);
     expect(canUseFeature("studio-pro", "deep-search")).toBe(true);
   });
 

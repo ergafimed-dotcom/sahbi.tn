@@ -9,6 +9,7 @@
 
 import type { BotPersona } from "@/lib/contracts/bot";
 import type { GeminiTurn } from "@/lib/contracts/gemini";
+import type { AccountPlan } from "@/lib/contracts/plans";
 import { buildUserTurn } from "@/lib/context/follow-up";
 import { buildSystemPrompt } from "@/lib/prompt/system-prompt";
 import { selectSkills } from "@/skills/router";
@@ -26,6 +27,8 @@ export interface BrainPromptInput {
   persona?: BotPersona;
   /** Optional polite nudge in favour of the Arabic script. */
   arabicInvite?: string;
+  /** Current billing plan (the prompt states exactly what it unlocks). */
+  plan?: AccountPlan;
   now?: Date;
   channel?: "whatsapp" | "site";
 }
@@ -51,6 +54,7 @@ export function buildBrainPrompt(input: BrainPromptInput): BrainPrompt {
       skills,
       persona: input.persona,
       arabicInvite: input.arabicInvite,
+      plan: input.plan,
       degraded: input.degraded ?? [],
       channel: input.channel ?? "whatsapp",
     }),

@@ -17,6 +17,14 @@ export interface GeneratedImage {
   mimeType: string;
 }
 
+export type ImageQuality = "standard" | "hd";
+
+/** Standard is Free, HD is a paid perk: same generator, bigger render. */
+const QUALITY_DIMENSIONS: Record<ImageQuality, { width: number; height: number }> = {
+  standard: { width: 768, height: 768 },
+  hd: { width: 1280, height: 1280 },
+};
+
 /** Cuts the watermark strip off, best effort (returns the input on failure). */
 async function stripWatermark(image: GeneratedImage): Promise<GeneratedImage> {
   try {
@@ -37,11 +45,12 @@ async function stripWatermark(image: GeneratedImage): Promise<GeneratedImage> {
 
 async function requestOnce(
   fetchImpl: typeof fetch,
-  input: { prompt: string; timeoutMs: number; seed: number },
+  input: { prompt: string; timeoutMs: number; seed: number; quality: ImageQuality },
 ): Promise<GeneratedImage> {
+  const dimensions = QUALITY_DIMENSIONS[input.quality];
   const params = new URLSearchParams({
-    width: "768",
-    height: "768",
+    width: String(dimensions.width),
+    height: String(dimensions.height),
     nologo: "true",
     seed: String(input.seed),
   });
@@ -68,12 +77,14 @@ async function requestOnce(
 
 export async function generateImage(input: {
   prompt: string;
+  quality?: ImageQuality;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
   seed?: number;
 }): Promise<GeneratedImage> {
   const fetchImpl = input.fetchImpl ?? fetch;
   const timeoutMs = input.timeoutMs ?? 30_000;
+  const quality = input.quality ?? "standard";
   const seed = input.seed ?? Math.floor(Math.random() * 1_000_000);
 
   let lastError: unknown = null;
@@ -81,6 +92,7 @@ export async function generateImage(input: {
     try {
       const image = await requestOnce(fetchImpl, {
         prompt: input.prompt,
+        quality,
         timeoutMs,
         seed: seed + attempt,
       });

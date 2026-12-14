@@ -128,6 +128,8 @@ export interface AccountStore {
     tokens: number,
     label: string,
   ): Promise<{ summary: AccountSummary; cost: number }> | { summary: AccountSummary; cost: number };
+  /** Charges a fixed credit cost for a generated item (image...). */
+  charge(code: string, credits: number, label: string): Promise<AccountSummary> | AccountSummary;
   /** Manual balance change (admin endpoint): delta by default, absolute on request. */
   adjustCredits(
     code: string,

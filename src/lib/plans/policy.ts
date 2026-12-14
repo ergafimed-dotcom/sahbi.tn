@@ -1,10 +1,13 @@
 /**
  * Feature policy: what a plan may use, and what a turn needs before it runs.
  *
- * The matrix is intentionally small and explicit. Free keeps the conversational
- * core (chat, reminders, simple tasks, notes, quick help, page publishing);
- * media generation, deep web search, account linking and extra sessions are
- * paid perks. Pure: no env, no server import, unit tested.
+ * The matrix is intentionally small and explicit. Free keeps the whole
+ * conversational core: reading what the user sends (images, documents, files,
+ * voice), standard image generation, pages (including small interactive ones),
+ * reminders, tasks, notes and quick help. HD images, video, deep web search,
+ * account linking and extra sessions are paid perks.
+ *
+ * Pure: no env, no server import, unit tested.
  */
 
 import type { AccountPlan } from "@/lib/contracts/plans";
@@ -15,8 +18,10 @@ export const PLAN_FEATURES = [
   "tasks",
   "notes",
   "quick-help",
-  "page-publish",
+  "media-read",
   "image",
+  "page-publish",
+  "image-hd",
   "video",
   "deep-search",
   "account-linking",
@@ -32,6 +37,8 @@ export const FREE_FEATURES: readonly PlanFeature[] = [
   "tasks",
   "notes",
   "quick-help",
+  "media-read",
+  "image",
   "page-publish",
 ];
 
@@ -41,8 +48,13 @@ export const FEATURE_LABELS: Record<PlanFeature, { fr: string; ar: string }> = {
   tasks: { fr: "les tâches", ar: "المهام" },
   notes: { fr: "les notes", ar: "الملاحظات" },
   "quick-help": { fr: "l’aide rapide", ar: "المساعدة السريعة" },
+  "media-read": {
+    fr: "la lecture des images, documents et vocaux",
+    ar: "قراءة الصور والوثائق والرسائل الصوتية",
+  },
+  image: { fr: "les images standard", ar: "الصور العادية" },
   "page-publish": { fr: "les pages", ar: "الصفحات" },
-  image: { fr: "les images", ar: "الصور" },
+  "image-hd": { fr: "les images HD", ar: "الصور HD" },
   video: { fr: "la vidéo", ar: "الفيديو" },
   "deep-search": { fr: "la recherche approfondie", ar: "البحث العميق" },
   "account-linking": { fr: "la connexion de comptes", ar: "ربط الحسابات" },

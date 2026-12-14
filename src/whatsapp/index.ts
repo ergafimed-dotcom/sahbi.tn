@@ -35,7 +35,7 @@ export {
   parseReminderRequest,
   type ReminderRequest,
 } from "./reminders";
-export { parseImageRequest, findImageUrl, type ImageIntent } from "./images";
+export { parseImageRequest, findImageUrl, wantsHighResolution, type ImageIntent } from "./images";
 export {
   parseMemoryCommand,
   parseMinutes,

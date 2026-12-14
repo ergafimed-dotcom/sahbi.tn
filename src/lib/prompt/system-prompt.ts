@@ -18,6 +18,8 @@
  */
 
 import type { BotPersona } from "@/lib/contracts/bot";
+import { PLAN_DEFINITIONS, type AccountPlan } from "@/lib/contracts/plans";
+import { FEATURE_LABELS, PLAN_FEATURES, canUseFeature } from "@/lib/plans/policy";
 import { renderSkills } from "@/skills/router";
 
 export const TUNIS_TIME_ZONE = "Africa/Tunis";
@@ -148,6 +150,8 @@ export interface SystemPromptInput {
   persona?: BotPersona;
   /** Optional polite nudge in favour of the Arabic script (bot_config). */
   arabicInvite?: string;
+  /** Current billing plan: keeps the model from misdescribing what is free. */
+  plan?: AccountPlan;
   /** Durable memory text from the context builder. */
   durable?: string | null;
   /** Context sub-queries that failed for this turn. */
@@ -168,6 +172,21 @@ export function renderPersona(persona?: BotPersona): string | null {
   return lines.length > 0 ? `## الشخصية\n${lines.join("\n")}` : null;
 }
 
+/** Exactly what the current plan unlocks, generated from the same policy. */
+export function renderPlanRules(plan: AccountPlan): string {
+  const name = PLAN_DEFINITIONS[plan]?.name ?? "Free";
+  const included = PLAN_FEATURES.filter((feature) => canUseFeature(plan, feature)).map(
+    (feature) => FEATURE_LABELS[feature].ar,
+  );
+  const locked = PLAN_FEATURES.filter((feature) => !canUseFeature(plan, feature)).map(
+    (feature) => FEATURE_LABELS[feature].ar,
+  );
+  return `## الباقة الحالية: ${name}
+- المتاح لك توة: ${included.join("، ")}.
+- المحجوب (Pro / Studio Pro): ${locked.length > 0 ? locked.join("، ") : "ما فمّاش"}.
+- ما تقولش إن ميزة مجانية مدفوعة ولا العكس. إذا طلب المستخدم ميزة مدفوعة، اشرح القيمة باختصار ووجّه لـ sahbi.tn/tarifs.`;
+}
+
 export function buildSystemPrompt(input: SystemPromptInput = {}): string {
   const clock = tunisClock(input.now ?? new Date(), input.timeZone ?? TUNIS_TIME_ZONE);
   const channel = input.channel ?? "whatsapp";
@@ -176,6 +195,7 @@ export function buildSystemPrompt(input: SystemPromptInput = {}): string {
   parts.push(renderSkills(input.skills ?? []));
   const persona = renderPersona(input.persona);
   if (persona) parts.push(persona);
+  parts.push(renderPlanRules(input.plan ?? "free"));
   parts.push(LANGUAGE_RULES);
   const invite = arabicInviteRule(input.arabicInvite);
   if (invite) parts.push(invite);

@@ -55,6 +55,14 @@ export function findImageUrl(text: string): string | null {
   return candidates.sort((a, b) => b.length - a.length)[0] ?? null;
 }
 
+/** HD / high-resolution wording: a paid perk, standard images stay Free. */
+const HD_REQUEST =
+  /(\bhd\b|\b4k\b|\b1080p\b|haute\s*r[ée]solution|high[\s-]*res(?:olution)?|جودة\s*عالية|عالية\s*الدق[ةه]|دق[ةه]\s*عالية)/i;
+
+export function wantsHighResolution(text: string): boolean {
+  return HD_REQUEST.test(text);
+}
+
 /** Returns the image request in `text`, or null when it is ordinary chat. */
 export function parseImageRequest(text: string): ImageIntent | null {
   const trimmed = text.trim();

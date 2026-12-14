@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { findImageUrl, parseImageRequest } from "@/whatsapp/images";
+import { findImageUrl, parseImageRequest, wantsHighResolution } from "@/whatsapp/images";
 
 describe("parseImageRequest", () => {
   it("extracts the description from an Arabic request", () => {
@@ -56,6 +56,20 @@ describe("parseImageRequest", () => {
     expect(parseImageRequest("شنوة معنى صورة؟")).toBeNull();
     expect(parseImageRequest("كيفاش نعمل صورة بروفيل؟")).toBeNull();
     expect(parseImageRequest("سلام عليكم")).toBeNull();
+  });
+});
+
+describe("wantsHighResolution", () => {
+  it("detects HD / high-resolution wording in both languages", () => {
+    expect(wantsHighResolution("اعمللي صورة HD للبحر")).toBe(true);
+    expect(wantsHighResolution("صورة بجودة عالية")).toBe(true);
+    expect(wantsHighResolution("image en haute résolution")).toBe(true);
+    expect(wantsHighResolution("a 4k cat")).toBe(true);
+  });
+
+  it("leaves standard requests alone", () => {
+    expect(wantsHighResolution("اعمللي صورة قطة")).toBe(false);
+    expect(wantsHighResolution("draw me a cat")).toBe(false);
   });
 });
 

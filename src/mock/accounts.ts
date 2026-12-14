@@ -227,6 +227,15 @@ export function createAccountStore(): AccountStore {
       return { summary: summary(account), cost };
     },
 
+    charge(code, credits, label) {
+      const account = byCode(code);
+      if (account.credits < 1) throw new Error("Solde épuisé.");
+      const charge = Math.min(Math.max(1, Math.round(credits)), account.credits);
+      account.credits -= charge;
+      pushHistory(account, entry("usage", `${label}: -${charge} crédits`, -charge));
+      return summary(account);
+    },
+
     adjustCredits(code, change) {
       const account = byCode(code);
       const delta =

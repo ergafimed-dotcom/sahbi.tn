@@ -45,6 +45,9 @@ export const FREE_CREDIT_RULES = {
 /** Paid-plan bonus for linking an identity or an extra session code. */
 export const PAID_ADD_ACCOUNT_CREDITS = 35;
 
+/** Standard and HD image generation costs, in credits. */
+export const IMAGE_CREDIT_COSTS = { standard: 2, hd: 5 } as const;
+
 export const PLAN_DEFINITIONS: Record<AccountPlan, PlanDefinition> = {
   free: {
     id: "free",
@@ -58,15 +61,19 @@ export const PLAN_DEFINITIONS: Record<AccountPlan, PlanDefinition> = {
       fr: [
         "120 crédits offerts à l’ouverture",
         "Chat en dialecte tunisien, français, arabe et anglais",
-        "Tâches et rappels simples",
-        "Notes et aide rapide",
+        "Lecture des images, documents, fichiers et vocaux",
+        "Images standard (HD réservée à Pro)",
+        "Tâches, rappels, notes et aide rapide",
+        "Pages interactives (dashboard, jeu, simulation)",
         "1 ami = 25 crédits, jusqu’à 4 amis (220 max)",
       ],
       ar: [
         "120 نقطة مجانية في البداية",
         "محادثة بالدارجة التونسية، الفرنسية، العربية والإنجليزية",
-        "مهام وتذكيرات بسيطة",
-        "ملاحظات ومساعدة سريعة",
+        "قراءة الصور والوثائق والملفات والرسائل الصوتية",
+        "صور عادية (HD للباقات المدفوعة)",
+        "مهام، تذكيرات، ملاحظات ومساعدة سريعة",
+        "صفحات تفاعلية (dashboard، لعبة، محاكاة)",
         "1 صديق = 25 نقطة، حتى 4 أصدقاء (220 كحد أقصى)",
       ],
     },
@@ -82,14 +89,14 @@ export const PLAN_DEFINITIONS: Record<AccountPlan, PlanDefinition> = {
     features: {
       fr: [
         "Tout ce qui est inclus dans Free",
-        "Images et vidéo",
+        "Images HD et vidéo",
         "Recherche approfondie sur le web",
         "Connexion de comptes (Gmail, Canva…)",
         "Sessions WhatsApp supplémentaires",
       ],
       ar: [
         "كل ما في Free",
-        "الصور والفيديو",
+        "صور HD وفيديو",
         "البحث العميق في الويب",
         "ربط الحسابات (Gmail، Canva…)",
         "جلسات واتساب إضافية",

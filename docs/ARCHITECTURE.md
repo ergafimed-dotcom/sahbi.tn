@@ -303,6 +303,7 @@ duration, memory commands, reminders, image generation, e-mail preview +
 | `0025_initiatives_and_style_config.sql` | initiative bookkeeping table, sweep index, initiative/style bot_config |
 | `0026_initiative_controls.sql` | per-conversation pause, global switch, dashboard index |
 | `0027_payments.sql` | `payment_intents`, plan expiry, idempotent `complete_payment`, `expire_plans` |
+| `0028_media_free_and_image_charge.sql` | media reading stays Free, fixed image charge, accurate plan copy |
 
 All tables have RLS enabled with no policies: only the service role can read or
 write.
