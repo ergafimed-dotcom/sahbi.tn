@@ -3,6 +3,7 @@ import Link from "next/link";
 
 import { LangToggle } from "@/components/site/LangToggle";
 import { SiteShell } from "@/components/site/SiteShell";
+import { PurchaseButton } from "@/components/payments/PurchaseButton";
 import {
   CREDIT_PACKS,
   DEFAULT_WHATSAPP_NUMBER,
@@ -27,7 +28,7 @@ const TXT = {
     plansTitle: "Les plans",
     packsTitle: "Crédits à la carte",
     packsLead:
-      "Un pack = un ajout de crédits, 10 TND maximum. L’activation est manuelle pour le moment : écris-nous sur WhatsApp.",
+      "Un pack = un ajout de crédits, 10 TND maximum. Si le paiement en ligne n’est pas encore ouvert, recharge via WhatsApp.",
     firstMonth: "le 1er mois",
     monthly: "/ mois",
     yearly: "/ an",
@@ -49,6 +50,9 @@ const TXT = {
       "Choisis un pack ou un plan : on l’active avec toi.",
     ],
     whatsappCta: "Démarrer sur WhatsApp",
+    subscribeMonthly: "Mensuel",
+    subscribeYearly: "Annuel",
+    buyPack: "Acheter",
   },
   ar: {
     kicker: "الباقات",
@@ -57,7 +61,7 @@ const TXT = {
     plansTitle: "الباقات",
     packsTitle: "نقاط إضافية",
     packsLead:
-      "كل باك يزيدلك نقاط، بحد أقصى 10 د.ت. التفعيل يدوي توة: اكتبلنا على واتساب.",
+      "كل باك يزيدلك نقاط، بحد أقصى 10 د.ت. إذا الخلاص على الإنترنت مازال ما تحلّش، اشحن عبر واتساب.",
     firstMonth: "الشهر الأول",
     monthly: "/ شهر",
     yearly: "/ سنة",
@@ -78,6 +82,9 @@ const TXT = {
       "اختار باك ولا باقة: نفعّلوها معاك.",
     ],
     whatsappCta: "ابدأ على واتساب",
+    subscribeMonthly: "شهري",
+    subscribeYearly: "سنوي",
+    buyPack: "اشري",
   },
 } as const;
 
@@ -153,6 +160,29 @@ export default async function TarifsPage({
                     <li key={feature}>{feature}</li>
                   ))}
                 </ul>
+                {plan.price ? (
+                  <div className="mt-4 flex flex-wrap gap-2">
+                    <PurchaseButton
+                      item={{
+                        kind: "plan",
+                        plan: plan.id as "pro" | "studio-pro",
+                        period: "monthly",
+                      }}
+                      label={t.subscribeMonthly}
+                      lang={lang}
+                    />
+                    <PurchaseButton
+                      item={{
+                        kind: "plan",
+                        plan: plan.id as "pro" | "studio-pro",
+                        period: "yearly",
+                      }}
+                      label={t.subscribeYearly}
+                      lang={lang}
+                      variant="secondary"
+                    />
+                  </div>
+                ) : null}
               </article>
             );
           })}
@@ -168,6 +198,14 @@ export default async function TarifsPage({
                 <span>
                   {pack.credits} {t.packCredits}
                 </span>
+                <div className="mt-2">
+                  <PurchaseButton
+                    item={{ kind: "pack", packId: pack.id }}
+                    label={t.buyPack}
+                    lang={lang}
+                    variant="secondary"
+                  />
+                </div>
               </div>
               <div className="pack-price">{money(pack.priceTnd, lang)}</div>
             </div>

@@ -142,6 +142,18 @@ export async function GET(request: Request): Promise<Response> {
     limit: 20,
   });
 
+  // Expired subscriptions go back to Free (a plan change is time-based).
+  let plansExpired = 0;
+  try {
+    const { data, error } = await supabase.rpc("expire_plans");
+    if (error) throw new Error(error.message);
+    plansExpired = typeof data === "number" ? data : 0;
+  } catch (error) {
+    logger.error("jobs.expire_plans_failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+
   // Proactive initiatives: only inside the 20-hour window opened by the
   // user's last message, after a quiet period, a few times a day at most.
   const botConfig = await getBotConfig();
@@ -180,6 +192,18 @@ export async function GET(request: Request): Promise<Response> {
     return { considered: 0, sent: 0, skipped: 0, failed: 0 };
   });
 
-  logger.info("jobs.run", { ...summary, deletions, retention, initiatives: initiativeSummary });
-  return Response.json({ ...summary, deletions, retention, initiatives: initiativeSummary });
+  logger.info("jobs.run", {
+    ...summary,
+    deletions,
+    retention,
+    plansExpired,
+    initiatives: initiativeSummary,
+  });
+  return Response.json({
+    ...summary,
+    deletions,
+    retention,
+    plansExpired,
+    initiatives: initiativeSummary,
+  });
 }

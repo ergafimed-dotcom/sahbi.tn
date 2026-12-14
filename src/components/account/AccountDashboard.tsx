@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { ConnectModal } from "@/components/connect/ConnectModal";
 import { SessionEntry } from "@/components/account/SessionEntry";
+import { PurchaseButton } from "@/components/payments/PurchaseButton";
 import { LangToggle } from "@/components/site/LangToggle";
 import { buildSessionMessage } from "@/lib/connect";
 import {
@@ -34,6 +35,8 @@ const TXT = {
     planEyebrow: "Ton plan",
     planFeatures: "Ce qui est activé",
     planCta: "Passer à un plan supérieur ou recharger",
+    buyPlan: "Changer de plan",
+    buyPack: "Recharger 100 crédits",
     firstMonth: "le 1er mois",
     monthly: "/ mois",
     freeNote: "120 crédits offerts + 4 invitations max = 220 crédits offerts au maximum.",
@@ -102,6 +105,8 @@ const TXT = {
     planEyebrow: "باقتك",
     planFeatures: "شنوة مفعّل",
     planCta: "بدّل لباقة أعلى ولا اشحن نقاط",
+    buyPlan: "بدّل الباقة",
+    buyPack: "اشحن 100 نقطة",
     firstMonth: "الشهر الأول",
     monthly: "/ شهر",
     freeNote: "120 نقطة مجانية + 4 دعوات كحد أقصى = 220 نقطة مجانية كأقصى حد.",
@@ -429,6 +434,25 @@ export function AccountDashboard({
                     </li>
                   ))}
                 </ul>
+                <div className="mt-4 flex flex-wrap gap-2">
+                  <PurchaseButton
+                    item={{
+                      kind: "plan",
+                      plan: plan === "free" ? "pro" : "studio-pro",
+                      period: "monthly",
+                    }}
+                    label={t.buyPlan}
+                    code={code}
+                    lang={lang}
+                  />
+                  <PurchaseButton
+                    item={{ kind: "pack", packId: "plus" }}
+                    label={t.buyPack}
+                    code={code}
+                    lang={lang}
+                    variant="secondary"
+                  />
+                </div>
               </Card>
 
               <div className="mt-6 grid gap-4 sm:grid-cols-3">

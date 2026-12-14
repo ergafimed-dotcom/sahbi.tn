@@ -51,6 +51,9 @@ export const SERVER_ENV = {
   sahbiMyBaseUrl: "SAHBI_MY_BASE_URL",
   /** Shared secret between the bot and the pages worker (_publish). */
   sahbiPagesAdminSecret: "SAHBI_PAGES_ADMIN_SECRET",
+  /** Payment layer: sandbox is opt-in; a real gateway plugs in later. */
+  paymentProvider: "PAYMENT_PROVIDER",
+  paymentWebhookSecret: "PAYMENT_WEBHOOK_SECRET",
 } as const;
 
 export const PUBLIC_ENV = {
