@@ -3,6 +3,8 @@
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 
+import type { SiteLang } from "@/lib/site-language";
+
 /**
  * Code-based entry. Invitation is the primary path: a new person can enter a
  * host code (SAHBI-XXXXXX) and get a session created with 120 welcome credits
@@ -10,7 +12,40 @@ import { useState, type FormEvent } from "react";
  *
  * The CONNECT code sent by Sahbi on WhatsApp remains available as a fallback.
  */
-export function SessionEntry({ variant = "hero" }: { variant?: "hero" | "page" }) {
+
+const TXT = {
+  fr: {
+    referralLabel: "Code d’invitation",
+    referralHint:
+      "Recommandé : ton parrain gagne +25 crédits après vérification de ton WhatsApp (4 amis max), et tu démarres avec 120 crédits.",
+    or: "ou",
+    codeLabel: "Ton code de session",
+    open: "Ouvrir →",
+    create: "Créer mon compte →",
+    openFailed: "Ce code n’a pas pu être ouvert.",
+    connectionFailed: "Connexion impossible. Réessaie.",
+  },
+  ar: {
+    referralLabel: "كود الدعوة",
+    referralHint:
+      "موصى بيه: صاحبك يربح +25 نقطة من بعد ما يثبّت واتسابك (4 أصدقاء كحد أقصى)، وأنت تبدأ بـ120 نقطة.",
+    or: "ولا",
+    codeLabel: "كود الجلسة متاعك",
+    open: "افتح →",
+    create: "اعمل حسابي →",
+    openFailed: "ما نجمناش نفتحو الكود هذا.",
+    connectionFailed: "ما نجمناش نتصلو. عاود.",
+  },
+} as const;
+
+export function SessionEntry({
+  variant = "hero",
+  lang = "fr",
+}: {
+  variant?: "hero" | "page";
+  lang?: SiteLang;
+}) {
+  const t = TXT[lang];
   const router = useRouter();
   const [code, setCode] = useState("");
   const [referral, setReferral] = useState("");
@@ -37,7 +72,7 @@ export function SessionEntry({ variant = "hero" }: { variant?: "hero" | "page" }
       });
       const payload = (await response.json()) as { code?: string; error?: string };
       if (!response.ok || !payload.code) {
-        setError(payload.error ?? "Ce code n’a pas pu être ouvert.");
+        setError(payload.error ?? t.openFailed);
         return;
       }
       try {
@@ -46,9 +81,9 @@ export function SessionEntry({ variant = "hero" }: { variant?: "hero" | "page" }
         // storage disabled: the account page will ask for the code again
       }
       window.dispatchEvent(new Event("sahbi-session-opened"));
-      router.push("/compte");
+      router.push(lang === "ar" ? "/compte?lang=ar" : "/compte");
     } catch {
-      setError("Connexion impossible. Réessaie.");
+      setError(t.connectionFailed);
     } finally {
       setPending(false);
     }
@@ -70,7 +105,7 @@ export function SessionEntry({ variant = "hero" }: { variant?: "hero" | "page" }
         htmlFor={`session-referral-${variant}`}
         className="block px-1 text-[10px] font-black uppercase tracking-[0.18em] text-[var(--fg)]/60"
       >
-        Code d’invitation
+        {t.referralLabel}
       </label>
       <input
         id={`session-referral-${variant}`}
@@ -88,14 +123,13 @@ export function SessionEntry({ variant = "hero" }: { variant?: "hero" | "page" }
         className={`mt-2 ${inputClass}`}
       />
       <p className="mt-2 px-1 text-[10px] font-bold leading-relaxed text-[var(--fg)]/45">
-        Recommandé : ton parrain gagne +25 crédits après vérification de ton WhatsApp (4 amis
-        max), et tu démarres avec 120 crédits.
+        {t.referralHint}
       </p>
 
       <div className="my-4 flex items-center gap-3 px-1">
         <span className="h-px flex-1 bg-[var(--fg)]/15" />
         <span className="text-[9px] font-black uppercase tracking-[0.18em] text-[var(--fg)]/35">
-          ou
+          {t.or}
         </span>
         <span className="h-px flex-1 bg-[var(--fg)]/15" />
       </div>
@@ -104,7 +138,7 @@ export function SessionEntry({ variant = "hero" }: { variant?: "hero" | "page" }
         htmlFor={`session-code-${variant}`}
         className="block px-1 text-[10px] font-black uppercase tracking-[0.18em] text-[var(--fg)]/60"
       >
-        Ton code de session
+        {t.codeLabel}
       </label>
       <input
         id={`session-code-${variant}`}
@@ -127,7 +161,7 @@ export function SessionEntry({ variant = "hero" }: { variant?: "hero" | "page" }
         disabled={pending || !canSubmit}
         className="mt-4 w-full rounded-full border-[3px] border-[var(--fg)] bg-[var(--accent)] px-5 py-2.5 text-[11px] font-black uppercase tracking-[0.12em] text-white shadow-[3px_3px_0_0_var(--fg)] transition hover:translate-x-0.5 hover:translate-y-0.5 hover:shadow-none disabled:cursor-not-allowed disabled:opacity-50"
       >
-        {pending ? "…" : trimmedCode ? "Ouvrir →" : "Créer mon compte →"}
+        {pending ? "…" : trimmedCode ? t.open : t.create}
       </button>
 
       {error ? (

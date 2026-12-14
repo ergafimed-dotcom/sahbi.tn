@@ -2,8 +2,51 @@
 
 import { useEffect, useMemo, useState } from "react";
 
+import type { SiteLang } from "@/lib/site-language";
+
 const REFERRAL_KEY = "sahbi-referral";
 const SESSION_KEY = "sahbi-session";
+
+const TXT = {
+  fr: {
+    start: "Démarrer sur WhatsApp",
+    dialogLabel: "Sahbi est dans ta messagerie",
+    close: "Fermer",
+    title: "Sahbi est dans ta messagerie.",
+    lead: "Scanne pour envoyer un message à Sahbi sur WhatsApp depuis ton téléphone.",
+    preparing: "Préparation de ta session…",
+    sessionFailed: "Session impossible.",
+    qrAlt: "QR code pour ouvrir WhatsApp avec le message prérempli",
+    noNumber: "Numéro non configuré",
+    copy: "Copier",
+    copied: "Copié ✓",
+    referralLabel: "Code d’invitation (recommandé)",
+    referralHint:
+      "Ton hôte gagne +25 crédits après vérification de ton WhatsApp, et toi tu démarres avec 120 crédits.",
+    openWhatsApp: "Ouvrir WhatsApp",
+    openWeb: "Continuer vers WhatsApp Web",
+    footer: "Aucune application Sahbi à installer. Gratuit.",
+  },
+  ar: {
+    start: "ابدأ على واتساب",
+    dialogLabel: "Sahbi في الماساج متاعك",
+    close: "سدّ",
+    title: "Sahbi في الماساج متاعك.",
+    lead: "امسح الرمز باش تبعث رسالة لـ Sahbi على واتساب من تليفونك.",
+    preparing: "قاعدين نجهزو جلستك…",
+    sessionFailed: "ما نجمناش نعملو الجلسة.",
+    qrAlt: "رمز QR باش تحل واتساب باالرسالة الجاهزة",
+    noNumber: "الرقم موش مضبوط",
+    copy: "انسخ",
+    copied: "تنسخ ✓",
+    referralLabel: "كود الدعوة (موصى بيه)",
+    referralHint:
+      "صاحبك يربح +25 نقطة من بعد ما يثبّت واتسابو، وأنت تبدأ بـ120 نقطة.",
+    openWhatsApp: "حل واتساب",
+    openWeb: "كمّل في واتساب ويب",
+    footer: "ما فمّاش تطبيق Sahbi تحمّلو. مجاني.",
+  },
+} as const;
 
 function normalizeReferral(input: string): string {
   const value = input.trim().toUpperCase();
@@ -30,14 +73,17 @@ export function ConnectModal({
   code = null,
   shortRef = null,
   referral = null,
-  label = "Démarrer sur WhatsApp",
+  label,
+  lang = "fr",
 }: {
   whatsappNumber: string | null;
   code?: string | null;
   shortRef?: string | null;
   referral?: string | null;
   label?: string;
+  lang?: SiteLang;
 }) {
+  const t = TXT[lang];
   const [open, setOpen] = useState(false);
   const [session, setSession] = useState<{ code: string; short: string | null } | null>(
     code ? { code, short: shortRef } : null,
@@ -95,7 +141,7 @@ export function ConnectModal({
         error?: string;
       };
       if (!response.ok || !payload.code) {
-        throw new Error(payload.error ?? "Session impossible.");
+        throw new Error(payload.error ?? t.sessionFailed);
       }
       setSession({ code: payload.code, short: payload.shortCode ?? null });
       try {
@@ -104,7 +150,7 @@ export function ConnectModal({
         // storage disabled: the account page will ask for the code
       }
     } catch (error) {
-      setCreateError(error instanceof Error ? error.message : "Session impossible.");
+      setCreateError(error instanceof Error ? error.message : t.sessionFailed);
     } finally {
       setCreating(false);
     }
@@ -163,7 +209,7 @@ export function ConnectModal({
         onClick={openModal}
         className="inline-flex items-center gap-2 rounded-full border-[3px] border-[var(--fg)] bg-[var(--accent)] px-7 py-4 text-sm font-black uppercase tracking-[0.1em] text-white shadow-[6px_6px_0_0_var(--fg)] transition hover:translate-x-1 hover:translate-y-1 hover:shadow-none"
       >
-        {label} <span aria-hidden="true">→</span>
+        {label ?? t.start} <span aria-hidden="true">→</span>
       </button>
 
       {open ? (
@@ -176,23 +222,23 @@ export function ConnectModal({
           <div
             role="dialog"
             aria-modal="true"
-            aria-label="Sahbi est dans ta messagerie"
+            aria-label={t.dialogLabel}
             className="relative my-auto w-full max-w-md rounded-[2rem] border-[3px] border-[var(--fg)] bg-[var(--bg)] p-6 text-[var(--fg)] shadow-[10px_10px_0_0_var(--fg)] sm:p-8"
           >
             <button
               type="button"
               onClick={() => setOpen(false)}
-              aria-label="Fermer"
-              className="absolute right-4 top-4 flex h-9 w-9 items-center justify-center rounded-full border-2 border-[var(--fg)]/20 text-xl leading-none transition hover:border-[var(--fg)]"
+              aria-label={t.close}
+              className="absolute end-4 top-4 flex h-9 w-9 items-center justify-center rounded-full border-2 border-[var(--fg)]/20 text-xl leading-none transition hover:border-[var(--fg)]"
             >
               ×
             </button>
 
             <h2 className="lab-display px-6 text-center text-2xl font-extrabold leading-tight">
-              Sahbi est dans ta messagerie.
+              {t.title}
             </h2>
             <p className="mt-2 text-center text-sm font-medium leading-relaxed text-[var(--fg)]/60">
-              Scanne pour envoyer un message à Sahbi sur WhatsApp depuis ton téléphone.
+              {t.lead}
             </p>
 
             <div
@@ -204,7 +250,7 @@ export function ConnectModal({
 
             {creating ? (
               <p className="mt-2 text-center text-[10px] font-bold text-[var(--fg)]/45">
-                Préparation de ta session…
+                {t.preparing}
               </p>
             ) : null}
             {createError ? (
@@ -225,21 +271,21 @@ export function ConnectModal({
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
                   src={`/api/qr?text=${encodeURIComponent(qrHref)}`}
-                  alt="QR code pour ouvrir WhatsApp avec le message prérempli"
+                  alt={t.qrAlt}
                   width={180}
                   height={180}
                   className="block h-auto w-full"
                 />
               ) : (
                 <p className="flex aspect-square items-center justify-center text-center text-[10px] font-bold uppercase tracking-wider text-[var(--fg)]/50">
-                  Numéro non configuré
+                  {t.noNumber}
                 </p>
               )}
             </div>
 
             <div className="mt-5 flex items-center justify-center gap-2">
               <span dir="ltr" className="font-mono text-sm font-bold">
-                {formatPhone(digits) || "Numéro non configuré"}
+                {formatPhone(digits) || t.noNumber}
               </span>
               {digits ? (
                 <button
@@ -247,7 +293,7 @@ export function ConnectModal({
                   onClick={copyNumber}
                   className="rounded-full border-2 border-[var(--fg)]/20 px-2.5 py-1 text-[10px] font-black uppercase tracking-[0.08em] transition hover:border-[var(--fg)]"
                 >
-                  {copied ? "Copié ✓" : "Copier"}
+                  {copied ? t.copied : t.copy}
                 </button>
               ) : null}
             </div>
@@ -256,7 +302,7 @@ export function ConnectModal({
               htmlFor="connect-friend-code"
               className="mt-5 block text-[10px] font-black uppercase tracking-[0.16em] text-[var(--fg)]/50"
             >
-              Code d’invitation (recommandé)
+              {t.referralLabel}
             </label>
             <input
               id="connect-friend-code"
@@ -269,8 +315,7 @@ export function ConnectModal({
               className="mt-1 w-full rounded-full border-2 border-[var(--fg)]/20 bg-[var(--card)] px-4 py-2.5 font-mono text-xs font-bold outline-none transition placeholder:text-[var(--fg)]/30 focus:border-[var(--fg)]"
             />
             <p className="mt-2 text-[10px] font-bold leading-relaxed text-[var(--fg)]/45">
-              Ton hôte gagne +25 crédits après vérification de ton WhatsApp, et toi tu démarres
-              avec 120 crédits.
+              {t.referralHint}
             </p>
 
             <div className="mt-5 flex flex-col gap-2">
@@ -281,7 +326,7 @@ export function ConnectModal({
                   rel="noopener noreferrer"
                   className="rounded-full border-[3px] border-[var(--fg)] bg-[var(--accent)] px-5 py-3 text-center text-[11px] font-black uppercase tracking-[0.14em] text-white shadow-[4px_4px_0_0_var(--fg)] transition hover:translate-x-0.5 hover:translate-y-0.5 hover:shadow-none"
                 >
-                  Ouvrir WhatsApp
+                  {t.openWhatsApp}
                 </a>
               ) : null}
               {webHref ? (
@@ -291,13 +336,13 @@ export function ConnectModal({
                   rel="noopener noreferrer"
                   className="rounded-full border-[3px] border-[var(--fg)] bg-[var(--card)] px-5 py-3 text-center text-[11px] font-black uppercase tracking-[0.14em] transition hover:bg-[var(--card-2)]"
                 >
-                  Continuer vers WhatsApp Web
+                  {t.openWeb}
                 </a>
               ) : null}
             </div>
 
             <p className="mt-4 text-center text-[10px] font-bold text-[var(--fg)]/45">
-              Aucune application Sahbi à installer. Gratuit.
+              {t.footer}
             </p>
           </div>
         </div>

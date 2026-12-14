@@ -30,15 +30,17 @@ create index if not exists messages_role_created_at_idx
 insert into public.bot_config (key, value, category, label) values
   (
     'copy.arabic_invite',
-    to_jsonb($copy$بالمناسبة، تحب تكتبلي بالحروف العربية؟ أنا تونسي ونفهم الدارجة العربية أحسن، وإذا تحب تكمّل بلغتك عادي، نتبعك 😄$copy$::text),
+    to_jsonb($copy$بالمناسبة، كان ترتاح أكثر بالحروف العربية أنا نفهم الدارجة بالعربية مليح ونحب العربية برشا 😊$copy$::text),
     'copy',
     'Invitation polie à écrire en arabe'
   ),
   (
     'initiative.absence',
     jsonb_build_array(
-      $t$يا {name}، وينك اليومين هاذي؟ 😄 إذا تحب نعاونك في حاجة، أنا هنا.$t$::text,
-      $t$يا {name}، ما سمعتش خبرك من شوية. كي ترجع، قلّي شنوة الجديد ولا خلّيني نذكّرك بحاجة.$t$::text
+      $t$يا {name}، راك خليت بلاصة في الحديث 😉.$t$::text,
+      $t$يا {name}، حسّيتك تلهيت شوية... أيا كيف ترجع قلي شنوة جديدك.$t$::text,
+      $t$يا {name}، وينك أي؟ 😄 إذا تحب نعاونك في حاجة، أنا هنا.$t$::text,
+      $t$يا {name}، وين غطست؟ 😄 كي ترجع، قلّي شنوة الجديد ولا خلّيني نذكّرك بحاجة.$t$::text
     ),
     'initiative',
     'Relances quand la conversation est calme'
@@ -46,8 +48,8 @@ insert into public.bot_config (key, value, category, label) values
   (
     'initiative.topic',
     jsonb_build_array(
-      $t$يا {name}، نتفكر آخر حاجة حكينا عليها: {topic}. تحب نكمّلوها ولا نبدلو الموضوع؟$t$::text,
-      $t$يا {name}، رجعت نتفكر «{topic}». إذا مازال يهمّك، نجم نعاونك فيه توة.$t$::text
+      $t$يا {name}،مازال في بالي آخر كلام حكيناه على : {topic}.نكملوا فيه ولا نقلبو الصفحة؟$t$::text,
+      $t$يا {name}، رجعت تفكرت «{topic}».كان تحب نزيدو نفصّلوه راني حاضر.$t$::text
     ),
     'initiative',
     'Relances sur le dernier sujet'
@@ -55,8 +57,8 @@ insert into public.bot_config (key, value, category, label) values
   (
     'initiative.task',
     jsonb_build_array(
-      $t$يا {name}، {task} مازالت مفتوحة عندك. تحب نذكّرك بيها ولا نأجلها؟$t$::text,
-      $t$يا {name}، فكرة صغيرة: {task} — نكمّلوها اليوم ولا نشوفوها من بعد؟$t$::text
+      $t$يا {name}، {task} قاعدة معلّقة. تحب نذكّرك بيها ولا نأجلوها؟$t$::text,
+      $t$يا {name}، فكرة صغيرة: {task} نكمّلوها اليوم ولا نرجعولها مبعد؟$t$::text
     ),
     'initiative',
     'Relances sur une tâche ouverte'

@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { ConnectModal } from "@/components/connect/ConnectModal";
 import { SessionEntry } from "@/components/account/SessionEntry";
+import { LangToggle } from "@/components/site/LangToggle";
 import { buildSessionMessage } from "@/lib/connect";
 import {
   maskSessionCode,
@@ -14,9 +15,150 @@ import {
   type LinkedIdentity,
   type ReferralRewardView,
 } from "@/lib/contracts/account";
+import { PLAN_DEFINITIONS, type AccountPlan } from "@/lib/contracts/plans";
+import { langDir, type SiteLang } from "@/lib/site-language";
 
 const STORAGE_KEY = "sahbi-session";
 const amount = new Intl.NumberFormat("fr-FR");
+
+const TXT = {
+  fr: {
+    change: "Changer",
+    title: "Ton compte.",
+    intro:
+      "Ouvre WhatsApp : Sahbi t’envoie ton code CONNECT, puis reviens ici pour voir tes crédits et ton usage.",
+    alreadyCode: "J’ai déjà un code CONNECT",
+    accountTitle: "Mon compte.",
+    accountSub:
+      "120 crédits à l’ouverture · +25 par filleul vérifié (4 max) · +35 par identité liée (Pro)",
+    planEyebrow: "Ton plan",
+    planFeatures: "Ce qui est activé",
+    planCta: "Passer à un plan supérieur ou recharger",
+    firstMonth: "le 1er mois",
+    monthly: "/ mois",
+    freeNote: "120 crédits offerts + 4 invitations max = 220 crédits offerts au maximum.",
+    credits: "Crédits",
+    tokens: "Tokens consommés",
+    exchanges: "Échanges",
+    sessionCode: "Ton code de session",
+    refWhatsApp: "Ref WhatsApp :",
+    copyCode: "Copier le code",
+    copied: "Copié ✓",
+    sendWhatsApp: "Envoyer sur WhatsApp",
+    keepPrivate: "Garde ce code privé : il ouvre ton compte et ton solde.",
+    qrAlt: "QR code pour ouvrir WhatsApp avec ton code de session",
+    inviteTitle: "Inviter et gagner",
+    inviteBlurb:
+      "Partage ton lien : chaque personne qui ouvre un compte avec ton code te rapporte +25 crédits après vérification de son WhatsApp.",
+    inviteCode: "Ton code d’invitation",
+    shareWhatsApp: "Partager sur WhatsApp",
+    invitations: "Invitations",
+    inviteCounter: "invitations utilisées",
+    inviteUnlimited: "sans plafond avec ton plan payant",
+    inviteMax: "4 invitations maximum en Free",
+    inviterPage: "Créer mon QR d’invitation",
+    qualified: "+{amount} validés",
+    pending: "+{amount} en attente",
+    capped: "plafond atteint",
+    pendingNote: "+25 en attente : ton filleul doit vérifier son WhatsApp avec Sahbi.",
+    verifiedIdentities: "Identités vérifiées",
+    verifiedBlurb:
+      "Ton numéro WhatsApp est vérifié automatiquement quand tu écris à Sahbi. La prime +35 est réservée aux plans Pro et Studio Pro.",
+    whatsappPending: "En attente : ton WhatsApp n’est pas encore vérifié.",
+    verifyWhatsApp: "Vérifier mon WhatsApp",
+    copyMessage: "Copier le message",
+    verifyNote:
+      "Envoie ce message à Sahbi sur WhatsApp : ton numéro sera lié. La prime +35 est réservée aux plans Pro et Studio Pro.",
+    soonIdentities: "Gmail / GitHub / Telegram : bientôt disponible avec vérification par email.",
+    linkedAccounts: "Comptes liés",
+    principal: "principal",
+    linked: "lié",
+    codesNote: "Chaque code ouvre le même solde. Garde-les privés.",
+    whatsappLinked: "WhatsApp lié",
+    noNumber: "Aucun numéro lié. Envoie ton code CONNECT à Sahbi sur WhatsApp.",
+    memoryTitle: "Ma mémoire",
+    preferences: "Préférences",
+    noPreference: "Aucune préférence enregistrée.",
+    openCommitments: "Engagements ouverts",
+    nothingPending: "Rien en attente.",
+    peopleTracked: "{count} personne(s) suivie(s) dans ta mémoire Sahbi.",
+    memoryLocked: "La mémoire s’active quand ton WhatsApp est vérifié avec Sahbi.",
+    historyTitle: "Historique",
+    historyNote: "Les 8 derniers mouvements.",
+    loading: "Chargement…",
+    copyFailed: "Copie impossible sur cet appareil.",
+    accountNotFound: "Compte introuvable.",
+    connectionFailed: "Connexion impossible.",
+  },
+  ar: {
+    change: "بدّل",
+    title: "حسابك.",
+    intro:
+      "حل واتساب: Sahbi يبعثلك كود CONNECT، ومن بعد ارجع هنا تشوف نقاطك واستعمالك.",
+    alreadyCode: "عندي كود CONNECT من قبل",
+    accountTitle: "حسابك.",
+    accountSub:
+      "120 نقطة في البداية · +25 لكل صديق مفعّل (4 كحد أقصى) · +35 لكل هوية مربوطة (Pro)",
+    planEyebrow: "باقتك",
+    planFeatures: "شنوة مفعّل",
+    planCta: "بدّل لباقة أعلى ولا اشحن نقاط",
+    firstMonth: "الشهر الأول",
+    monthly: "/ شهر",
+    freeNote: "120 نقطة مجانية + 4 دعوات كحد أقصى = 220 نقطة مجانية كأقصى حد.",
+    credits: "النقاط",
+    tokens: "التوكن المستهلك",
+    exchanges: "المحادثات",
+    sessionCode: "كود الجلسة متاعك",
+    refWhatsApp: "المرجع في واتساب:",
+    copyCode: "انسخ الكود",
+    copied: "تنسخ ✓",
+    sendWhatsApp: "ابعث في واتساب",
+    keepPrivate: "خلّي الكود هذا بينك وبين روحك: يفتح حسابك ورصيدك.",
+    qrAlt: "رمز QR باش تحل واتساب بكود الجلسة",
+    inviteTitle: "ادعُ صاحبك واربح",
+    inviteBlurb:
+      "شارك رابطك: كل واحد يفتح حساب بكودك يربحك +25 نقطة من بعد ما يثبّت واتسابو.",
+    inviteCode: "كود الدعوة متاعك",
+    shareWhatsApp: "شارك في واتساب",
+    invitations: "الدعوات",
+    inviteCounter: "دعوة مستعملة",
+    inviteUnlimited: "بلا حد مع الباقة المدفوعة",
+    inviteMax: "4 دعوات كحد أقصى في Free",
+    inviterPage: "اعمل رمز QR متاع الدعوة",
+    qualified: "+{amount} تفعّلو",
+    pending: "+{amount} في الانتظار",
+    capped: "وصلت للحد",
+    pendingNote: "+25 في الانتظار: صاحبك لازم يثبّت واتسابو مع Sahbi.",
+    verifiedIdentities: "الهويات المثبّتة",
+    verifiedBlurb:
+      "رقم واتسابك يتثبّت وحدو كي تكتب لـ Sahbi. علاوة +35 للباقات Pro وStudio Pro فقط.",
+    whatsappPending: "في الانتظار: واتسابك مازال ما تثبّتش.",
+    verifyWhatsApp: "ثبّت واتسابي",
+    copyMessage: "انسخ الرسالة",
+    verifyNote:
+      "ابعث الرسالة هاذي لـ Sahbi في واتساب: رقمك يتربط. علاوة +35 للباقات Pro وStudio Pro فقط.",
+    soonIdentities: "Gmail / GitHub / Telegram: قريباً مع تثبيت بالبريد.",
+    linkedAccounts: "الحسابات المربوطة",
+    principal: "أساسي",
+    linked: "مربوط",
+    codesNote: "كل كود يفتح نفس الرصيد. خلّيهم بينك وبين روحك.",
+    whatsappLinked: "واتساب المربوط",
+    noNumber: "ما فمّاش رقم مربوط. ابعث كود CONNECT لـ Sahbi في واتساب.",
+    memoryTitle: "ذاكرتي",
+    preferences: "التفضيلات",
+    noPreference: "ما فمّاش تفضيل محفوظ.",
+    openCommitments: "المهام المفتوحة",
+    nothingPending: "ما فمّاش حاجة في الانتظار.",
+    peopleTracked: "{count} شخص متابع في ذاكرة Sahbi.",
+    memoryLocked: "الذاكرة تتفعّل كي يتثبّت واتسابك مع Sahbi.",
+    historyTitle: "آخر الحركات",
+    historyNote: "آخر 8 حركات.",
+    loading: "قاعدين نحمّلو…",
+    copyFailed: "ما نجمناش ننسخو في الجهاز هذا.",
+    accountNotFound: "ما لقيناش الحساب.",
+    connectionFailed: "ما نجمناش نتصلو.",
+  },
+} as const;
 
 function whatsappLink(number: string | null, text: string): string | null {
   if (!number) return null;
@@ -47,7 +189,14 @@ function Eyebrow({ children }: { children: React.ReactNode }) {
   );
 }
 
-export function AccountDashboard({ whatsappNumber }: { whatsappNumber: string | null }) {
+export function AccountDashboard({
+  whatsappNumber,
+  lang = "fr",
+}: {
+  whatsappNumber: string | null;
+  lang?: SiteLang;
+}) {
+  const t = TXT[lang];
   const [code, setCode] = useState<string | null>(null);
   const [summary, setSummary] = useState<AccountSummary | null>(null);
   const [identities, setIdentities] = useState<LinkedIdentity[]>([]);
@@ -60,30 +209,33 @@ export function AccountDashboard({ whatsappNumber }: { whatsappNumber: string | 
   const [referralCopied, setReferralCopied] = useState(false);
   const [verifyCopied, setVerifyCopied] = useState(false);
 
-  const load = useCallback(async (sessionCode: string): Promise<void> => {
-    try {
-      const response = await fetch(`/api/account?code=${encodeURIComponent(sessionCode)}`);
-      const payload = (await response.json()) as AccountSummary & {
-        error?: string;
-        identities?: LinkedIdentity[];
-        linkedIdentities?: LinkedAccountIdentity[];
-        referrals?: ReferralRewardView[];
-        memory?: AccountMemorySummary;
-      };
-      if (!response.ok) {
-        setError(payload.error ?? "Compte introuvable.");
-        setSummary(null);
-        return;
+  const load = useCallback(
+    async (sessionCode: string): Promise<void> => {
+      try {
+        const response = await fetch(`/api/account?code=${encodeURIComponent(sessionCode)}`);
+        const payload = (await response.json()) as AccountSummary & {
+          error?: string;
+          identities?: LinkedIdentity[];
+          linkedIdentities?: LinkedAccountIdentity[];
+          referrals?: ReferralRewardView[];
+          memory?: AccountMemorySummary;
+        };
+        if (!response.ok) {
+          setError(payload.error ?? t.accountNotFound);
+          setSummary(null);
+          return;
+        }
+        setSummary(payload);
+        setIdentities(payload.identities ?? []);
+        setLinkedIdentities(payload.linkedIdentities ?? []);
+        setReferrals(payload.referrals ?? []);
+        setMemory(payload.memory ?? null);
+      } catch {
+        setError(t.connectionFailed);
       }
-      setSummary(payload);
-      setIdentities(payload.identities ?? []);
-      setLinkedIdentities(payload.linkedIdentities ?? []);
-      setReferrals(payload.referrals ?? []);
-      setMemory(payload.memory ?? null);
-    } catch {
-      setError("Connexion impossible.");
-    }
-  }, []);
+    },
+    [t],
+  );
 
   useEffect(() => {
     function readStored(): void {
@@ -108,7 +260,7 @@ export function AccountDashboard({ whatsappNumber }: { whatsappNumber: string | 
       setReferralCopied(true);
       window.setTimeout(() => setReferralCopied(false), 1600);
     } catch {
-      setError("Copie impossible sur cet appareil.");
+      setError(t.copyFailed);
     }
   }
 
@@ -119,7 +271,7 @@ export function AccountDashboard({ whatsappNumber }: { whatsappNumber: string | 
       setVerifyCopied(true);
       window.setTimeout(() => setVerifyCopied(false), 1600);
     } catch {
-      setError("Copie impossible sur cet appareil.");
+      setError(t.copyFailed);
     }
   }
 
@@ -130,7 +282,7 @@ export function AccountDashboard({ whatsappNumber }: { whatsappNumber: string | 
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1600);
     } catch {
-      setError("Copie impossible sur cet appareil.");
+      setError(t.copyFailed);
     }
   }
 
@@ -160,8 +312,20 @@ export function AccountDashboard({ whatsappNumber }: { whatsappNumber: string | 
   const qrTarget = inviteHref ?? waHref ?? code ?? "";
   const hasVerifiedWhatsApp = linkedIdentities.some((item) => item.provider === "whatsapp");
 
+  const plan: AccountPlan = summary?.account.plan ?? "free";
+  const planDef = PLAN_DEFINITIONS[plan] ?? PLAN_DEFINITIONS.free;
+  const inviteUsed = referrals.filter((item) => item.status !== "capped").length;
+  const inviteCount = plan === "free" ? Math.min(inviteUsed, 4) : inviteUsed;
+  const invitePct =
+    plan === "free" ? Math.min(100, Math.round((inviteCount / 4) * 100)) : 100;
+  const dateLocale = lang === "ar" ? "ar-TN" : "fr-FR";
+
   return (
-    <div className="mx-auto w-full max-w-5xl px-5 py-10 sm:px-8">
+    <div
+      dir={langDir(lang)}
+      lang={lang === "ar" ? "ar" : undefined}
+      className="mx-auto w-full max-w-5xl px-5 py-10 sm:px-8"
+    >
       <header className="flex flex-wrap items-center justify-between gap-4">
         <Link href="/" className="flex min-h-11 items-center gap-3">
           <span className="lab-display flex h-10 w-10 -rotate-3 items-center justify-center rounded-full border-[3px] border-[var(--fg)] bg-[var(--accent)] text-lg font-black text-white shadow-[3px_3px_0_0_var(--fg)]">
@@ -169,23 +333,26 @@ export function AccountDashboard({ whatsappNumber }: { whatsappNumber: string | 
           </span>
           <span className="lab-display text-xl font-extrabold">Sahbi</span>
         </Link>
-        {code ? (
-          <div className="flex items-center gap-2">
-            <span
-              dir="ltr"
-              className="rounded-full border-2 border-[var(--fg)] bg-[var(--card)] px-3 py-1.5 font-mono text-[10px] font-bold"
-            >
-              {maskSessionCode(code)}
-            </span>
-            <button
-              type="button"
-              onClick={signOut}
-              className="text-[10px] font-black uppercase tracking-[0.14em] text-[var(--fg)]/50 underline underline-offset-4 hover:text-[var(--accent)]"
-            >
-              Changer
-            </button>
-          </div>
-        ) : null}
+        <div className="flex flex-wrap items-center gap-2">
+          <LangToggle basePath="/compte" lang={lang} />
+          {code ? (
+            <div className="flex items-center gap-2">
+              <span
+                dir="ltr"
+                className="rounded-full border-2 border-[var(--fg)] bg-[var(--card)] px-3 py-1.5 font-mono text-[10px] font-bold"
+              >
+                {maskSessionCode(code)}
+              </span>
+              <button
+                type="button"
+                onClick={signOut}
+                className="text-[10px] font-black uppercase tracking-[0.14em] text-[var(--fg)]/50 underline underline-offset-4 hover:text-[var(--accent)]"
+              >
+                {t.change}
+              </button>
+            </div>
+          ) : null}
+        </div>
       </header>
 
       {error ? (
@@ -199,50 +366,86 @@ export function AccountDashboard({ whatsappNumber }: { whatsappNumber: string | 
 
       {!code ? (
         <section className="mt-12 max-w-xl">
-          <h1 className="lab-display text-4xl font-extrabold sm:text-5xl">Ton compte.</h1>
+          <h1 className="lab-display text-4xl font-extrabold sm:text-5xl">{t.title}</h1>
           <p className="mt-3 text-base font-medium leading-relaxed text-[var(--fg)]/70">
-            Ouvre WhatsApp : Sahbi t’envoie ton code CONNECT, puis reviens ici pour voir tes
-            crédits et ton usage.
+            {t.intro}
           </p>
           <div className="mt-8">
-            <ConnectModal whatsappNumber={whatsappNumber} />
+            <ConnectModal whatsappNumber={whatsappNumber} lang={lang} />
           </div>
           <details className="mt-6">
             <summary className="cursor-pointer text-xs font-black uppercase tracking-[0.12em] text-[var(--fg)]/50">
-              J’ai déjà un code CONNECT
+              {t.alreadyCode}
             </summary>
             <div className="mt-3">
-              <SessionEntry variant="page" />
+              <SessionEntry variant="page" lang={lang} />
             </div>
           </details>
         </section>
       ) : (
         <>
           <div className="mt-10">
-            <h1 className="lab-display text-4xl font-extrabold sm:text-5xl">Mon compte.</h1>
-            <p className="mt-2 text-sm font-bold text-[var(--fg)]/60">
-              120 crédits à l’ouverture · +25 par filleul vérifié (4 max) · +35 par identité liée
-              (Pro)
-            </p>
+            <h1 className="lab-display text-4xl font-extrabold sm:text-5xl">{t.accountTitle}</h1>
+            <p className="mt-2 text-sm font-bold text-[var(--fg)]/60">{t.accountSub}</p>
           </div>
 
           {summary ? (
             <>
-              <div className="mt-8 grid gap-4 sm:grid-cols-3">
+              {/* Plan + what it unlocks */}
+              <Card className="mt-8 bg-[var(--card)]">
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div>
+                    <Eyebrow>{t.planEyebrow}</Eyebrow>
+                    <p className="lab-display mt-1 text-3xl font-extrabold">{planDef.name}</p>
+                    <p className="mt-1 text-xs font-bold text-[var(--fg)]/55">
+                      {planDef.tagline[lang]}
+                    </p>
+                    {planDef.price ? (
+                      <p className="mt-2 text-xs font-black">
+                        {planDef.price.firstMonthTnd} TND {t.firstMonth} ·{" "}
+                        {planDef.price.monthlyTnd} TND {t.monthly}
+                      </p>
+                    ) : (
+                      <p className="mt-2 text-xs font-bold text-[var(--fg)]/50">{t.freeNote}</p>
+                    )}
+                  </div>
+                  <Link
+                    href="/tarifs"
+                    className="rounded-full border-[3px] border-[var(--fg)] bg-[var(--accent)] px-5 py-2.5 text-[10px] font-black uppercase tracking-[0.12em] text-white shadow-[3px_3px_0_0_var(--fg)] transition hover:translate-x-0.5 hover:translate-y-0.5 hover:shadow-none"
+                  >
+                    {t.planCta} →
+                  </Link>
+                </div>
+                <p className="mt-5 text-[10px] font-black uppercase tracking-[0.18em] text-[var(--fg)]/45">
+                  {t.planFeatures}
+                </p>
+                <ul className="mt-2 grid gap-1.5 sm:grid-cols-2">
+                  {planDef.features[lang].map((feature) => (
+                    <li key={feature} className="flex items-start gap-2 text-xs font-bold">
+                      <span aria-hidden="true" className="text-[var(--accent)]">
+                        ✓
+                      </span>
+                      {feature}
+                    </li>
+                  ))}
+                </ul>
+              </Card>
+
+              <div className="mt-6 grid gap-4 sm:grid-cols-3">
                 <Card className="bg-[var(--accent-3)]">
-                  <Eyebrow>Crédits</Eyebrow>
+                  <Eyebrow>{t.credits}</Eyebrow>
                   <p className="lab-display mt-2 text-5xl font-extrabold">
                     {amount.format(summary.account.credits)}
                   </p>
                 </Card>
                 <Card className="bg-[var(--card)]">
-                  <Eyebrow>Tokens consommés</Eyebrow>
+                  <Eyebrow>{t.tokens}</Eyebrow>
                   <p className="lab-display mt-2 text-4xl font-extrabold">
                     {amount.format(summary.account.tokensUsed)}
                   </p>
                 </Card>
                 <Card className="bg-[var(--card)]">
-                  <Eyebrow>Échanges</Eyebrow>
+                  <Eyebrow>{t.exchanges}</Eyebrow>
                   <p className="lab-display mt-2 text-4xl font-extrabold">
                     {amount.format(summary.account.messages)}
                   </p>
@@ -250,73 +453,9 @@ export function AccountDashboard({ whatsappNumber }: { whatsappNumber: string | 
               </div>
 
               <Card className="mt-6 bg-[var(--card)]">
-                <h2 className="lab-display text-xl font-extrabold">Ma mémoire</h2>
-                {memory?.linked ? (
-                  <>
-                    <div className="mt-3 grid gap-4 sm:grid-cols-2">
-                      <div>
-                        <Eyebrow>Préférences</Eyebrow>
-                        {memory.preferences.length > 0 ? (
-                          <ul className="mt-2 space-y-1 text-xs">
-                            {memory.preferences.map((item) => (
-                              <li
-                                key={item.key}
-                                className="flex items-start justify-between gap-2"
-                              >
-                                <span
-                                  dir="ltr"
-                                  className="font-mono text-[10px] text-[var(--fg)]/50"
-                                >
-                                  {item.key}
-                                </span>
-                                <span className="text-right font-bold">{item.value}</span>
-                              </li>
-                            ))}
-                          </ul>
-                        ) : (
-                          <p className="mt-2 text-[10px] font-bold text-[var(--fg)]/40">
-                            Aucune préférence enregistrée.
-                          </p>
-                        )}
-                      </div>
-                      <div>
-                        <Eyebrow>Engagements ouverts</Eyebrow>
-                        {memory.openCommitments.length > 0 ? (
-                          <ul className="mt-2 space-y-1 text-xs">
-                            {memory.openCommitments.map((item, index) => (
-                              <li
-                                key={`${item.title}-${index}`}
-                                className="flex items-start justify-between gap-2"
-                              >
-                                <span className="font-bold">{item.title}</span>
-                                <span className="shrink-0 text-[9px] uppercase text-[var(--fg)]/35">
-                                  {item.status}
-                                </span>
-                              </li>
-                            ))}
-                          </ul>
-                        ) : (
-                          <p className="mt-2 text-[10px] font-bold text-[var(--fg)]/40">
-                            Rien en attente.
-                          </p>
-                        )}
-                      </div>
-                    </div>
-                    <p className="mt-3 text-[10px] font-bold text-[var(--fg)]/40">
-                      {memory.peopleCount} personne(s) suivie(s) dans ta mémoire Sahbi.
-                    </p>
-                  </>
-                ) : (
-                  <p className="mt-2 text-[10px] font-bold leading-relaxed text-[var(--fg)]/45">
-                    La mémoire s’active quand ton WhatsApp est vérifié avec Sahbi.
-                  </p>
-                )}
-              </Card>
-
-              <Card className="mt-6 bg-[var(--card)]">
                 <div className="flex flex-col gap-6 sm:flex-row sm:items-center sm:justify-between">
                   <div className="min-w-0">
-                    <Eyebrow>Ton code de session</Eyebrow>
+                    <Eyebrow>{t.sessionCode}</Eyebrow>
                     <p
                       dir="ltr"
                       className="mt-2 break-all font-mono text-sm font-bold sm:text-base"
@@ -325,7 +464,7 @@ export function AccountDashboard({ whatsappNumber }: { whatsappNumber: string | 
                     </p>
                     {shortRef ? (
                       <p className="mt-1 text-xs font-bold text-[var(--fg)]/60">
-                        Ref WhatsApp :{" "}
+                        {t.refWhatsApp}{" "}
                         <span dir="ltr" className="font-mono text-sm text-[var(--fg)]">
                           {shortRef}
                         </span>
@@ -337,7 +476,7 @@ export function AccountDashboard({ whatsappNumber }: { whatsappNumber: string | 
                         onClick={copyCode}
                         className="rounded-full border-[3px] border-[var(--fg)] bg-[var(--bg)] px-4 py-2 text-[10px] font-black uppercase tracking-[0.12em] transition hover:bg-[var(--card-2)]"
                       >
-                        {copied ? "Copié ✓" : "Copier le code"}
+                        {copied ? t.copied : t.copyCode}
                       </button>
                       {waHref ? (
                         <a
@@ -346,12 +485,12 @@ export function AccountDashboard({ whatsappNumber }: { whatsappNumber: string | 
                           rel="noopener noreferrer"
                           className="rounded-full border-[3px] border-[var(--fg)] bg-[var(--accent)] px-4 py-2 text-[10px] font-black uppercase tracking-[0.12em] text-white shadow-[3px_3px_0_0_var(--fg)] transition hover:translate-x-0.5 hover:translate-y-0.5 hover:shadow-none"
                         >
-                          Envoyer sur WhatsApp →
+                          {t.sendWhatsApp} →
                         </a>
                       ) : null}
                     </div>
                     <p className="mt-3 text-[10px] font-bold text-[var(--fg)]/45">
-                      Garde ce code privé : il ouvre ton compte et ton solde.
+                      {t.keepPrivate}
                     </p>
                   </div>
                   {qrTarget ? (
@@ -359,7 +498,7 @@ export function AccountDashboard({ whatsappNumber }: { whatsappNumber: string | 
                       {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img
                         src={`/api/qr?text=${encodeURIComponent(qrTarget)}`}
-                        alt="QR code pour ouvrir WhatsApp avec ton code de session"
+                        alt={t.qrAlt}
                         width={160}
                         height={160}
                         className="block h-40 w-40"
@@ -371,13 +510,41 @@ export function AccountDashboard({ whatsappNumber }: { whatsappNumber: string | 
 
               <div className="mt-6 grid gap-4 md:grid-cols-2">
                 <Card className="bg-[var(--card)]">
-                  <h2 className="lab-display text-xl font-extrabold">Inviter et gagner</h2>
+                  <h2 className="lab-display text-xl font-extrabold">{t.inviteTitle}</h2>
                   <p className="mt-2 text-[10px] font-bold leading-relaxed text-[var(--fg)]/45">
-                    Partage ton lien : chaque personne qui ouvre un compte avec ton code te
-                    rapporte +25 crédits après vérification de son WhatsApp, jusqu’à 4 amis.
+                    {t.inviteBlurb}
                   </p>
+
+                  <div className="mt-4">
+                    <div className="flex items-end justify-between gap-3">
+                      <p className="text-2xl font-black">
+                        {plan === "free" ? `${inviteCount} / 4` : inviteCount}
+                      </p>
+                      <p className="text-[9px] font-black uppercase tracking-[0.1em] text-[var(--fg)]/40">
+                        {t.inviteCounter}
+                      </p>
+                    </div>
+                    {plan === "free" ? (
+                      <>
+                        <div className="mt-2 h-2 overflow-hidden rounded-full bg-[var(--fg)]/10">
+                          <div
+                            className="h-full rounded-full bg-[var(--accent)]"
+                            style={{ width: `${invitePct}%` }}
+                          />
+                        </div>
+                        <p className="mt-1 text-[9px] font-bold text-[var(--fg)]/40">
+                          {t.inviteMax}
+                        </p>
+                      </>
+                    ) : (
+                      <p className="mt-1 text-[9px] font-bold text-[var(--fg)]/40">
+                        {t.inviteUnlimited}
+                      </p>
+                    )}
+                  </div>
+
                   <div className="mt-4 rounded-2xl border-2 border-dashed border-[var(--fg)]/30 p-3">
-                    <Eyebrow>Ton code d’invitation</Eyebrow>
+                    <Eyebrow>{t.inviteCode}</Eyebrow>
                     <p dir="ltr" className="mt-1 font-mono text-lg font-black">
                       {summary.account.referralCode}
                     </p>
@@ -387,7 +554,7 @@ export function AccountDashboard({ whatsappNumber }: { whatsappNumber: string | 
                         onClick={copyReferral}
                         className="rounded-full border-[3px] border-[var(--fg)] bg-[var(--bg)] px-4 py-2 text-[10px] font-black uppercase tracking-[0.12em] transition hover:bg-[var(--card-2)]"
                       >
-                        {referralCopied ? "Copié ✓" : "Copier le code"}
+                        {referralCopied ? t.copied : t.copyCode}
                       </button>
                       {inviteHref ? (
                         <a
@@ -396,14 +563,20 @@ export function AccountDashboard({ whatsappNumber }: { whatsappNumber: string | 
                           rel="noopener noreferrer"
                           className="rounded-full border-[3px] border-[var(--fg)] bg-[var(--accent)] px-4 py-2 text-[10px] font-black uppercase tracking-[0.12em] text-white shadow-[3px_3px_0_0_var(--fg)] transition hover:translate-x-0.5 hover:translate-y-0.5 hover:shadow-none"
                         >
-                          Partager sur WhatsApp →
+                          {t.shareWhatsApp} →
                         </a>
                       ) : null}
+                      <Link
+                        href="/inviter"
+                        className="rounded-full border-[3px] border-[var(--fg)] bg-[var(--card-2)] px-4 py-2 text-[10px] font-black uppercase tracking-[0.12em] transition hover:bg-[var(--bg)]"
+                      >
+                        {t.inviterPage} →
+                      </Link>
                     </div>
 
                     {referrals.length > 0 ? (
                       <div className="mt-3 border-t-2 border-dashed border-[var(--fg)]/15 pt-3">
-                        <Eyebrow>Invitations</Eyebrow>
+                        <Eyebrow>{t.invitations}</Eyebrow>
                         <ul className="mt-2 space-y-1">
                           {referrals.map((item) => (
                             <li
@@ -418,20 +591,20 @@ export function AccountDashboard({ whatsappNumber }: { whatsappNumber: string | 
                                 }
                               >
                                 {item.status === "qualified"
-                                  ? `+${item.amount} validés`
+                                  ? t.qualified.replace("{amount}", String(item.amount))
                                   : item.status === "capped"
-                                    ? "plafond atteint"
-                                    : `+${item.amount} en attente`}
+                                    ? t.capped
+                                    : t.pending.replace("{amount}", String(item.amount))}
                               </span>
                               <span className="text-[var(--fg)]/35">
-                                {new Date(item.createdAt).toLocaleDateString("fr-FR")}
+                                {new Date(item.createdAt).toLocaleDateString(dateLocale)}
                               </span>
                             </li>
                           ))}
                         </ul>
                         {referrals.some((item) => item.status === "pending") ? (
                           <p className="mt-2 text-[9px] font-bold leading-relaxed text-[var(--fg)]/40">
-                            +25 en attente : ton filleul doit vérifier son WhatsApp avec Sahbi.
+                            {t.pendingNote}
                           </p>
                         ) : null}
                       </div>
@@ -439,15 +612,14 @@ export function AccountDashboard({ whatsappNumber }: { whatsappNumber: string | 
                   </div>
 
                   <div className="mt-5 border-t-2 border-dashed border-[var(--fg)]/15 pt-4">
-                    <Eyebrow>Identités vérifiées</Eyebrow>
+                    <Eyebrow>{t.verifiedIdentities}</Eyebrow>
                     <p className="mt-2 text-[10px] font-bold leading-relaxed text-[var(--fg)]/45">
-                      Ton numéro WhatsApp est vérifié automatiquement quand tu écris à Sahbi.
-                      La prime +35 est réservée aux plans Pro et Studio Pro.
+                      {t.verifiedBlurb}
                     </p>
                     {!hasVerifiedWhatsApp ? (
                       <div className="mt-3 rounded-2xl border-2 border-dashed border-[var(--fg)]/25 p-3">
                         <p className="text-[10px] font-bold text-[var(--fg)]/55">
-                          En attente : ton WhatsApp n’est pas encore vérifié.
+                          {t.whatsappPending}
                         </p>
                         <div className="mt-2 flex flex-wrap gap-2">
                           {waHref ? (
@@ -457,7 +629,7 @@ export function AccountDashboard({ whatsappNumber }: { whatsappNumber: string | 
                               rel="noopener noreferrer"
                               className="rounded-full border-[3px] border-[var(--fg)] bg-[var(--accent)] px-4 py-2 text-[10px] font-black uppercase tracking-[0.12em] text-white shadow-[3px_3px_0_0_var(--fg)] transition hover:translate-x-0.5 hover:translate-y-0.5 hover:shadow-none"
                             >
-                              Vérifier mon WhatsApp →
+                              {t.verifyWhatsApp} →
                             </a>
                           ) : null}
                           <button
@@ -465,12 +637,11 @@ export function AccountDashboard({ whatsappNumber }: { whatsappNumber: string | 
                             onClick={() => void copyVerifyMessage(chatText)}
                             className="rounded-full border-[3px] border-[var(--fg)] bg-[var(--bg)] px-4 py-2 text-[10px] font-black uppercase tracking-[0.12em] transition hover:bg-[var(--card-2)]"
                           >
-                            {verifyCopied ? "Copié ✓" : "Copier le message"}
+                            {verifyCopied ? t.copied : t.copyMessage}
                           </button>
                         </div>
                         <p className="mt-2 text-[9px] font-bold leading-relaxed text-[var(--fg)]/40">
-                          Envoie ce message à Sahbi sur WhatsApp : ton numéro sera lié. La prime
-                          +35 est réservée aux plans Pro et Studio Pro.
+                          {t.verifyNote}
                         </p>
                       </div>
                     ) : null}
@@ -491,13 +662,13 @@ export function AccountDashboard({ whatsappNumber }: { whatsappNumber: string | 
                       </ul>
                     ) : null}
                     <p className="mt-2 text-[9px] font-bold leading-relaxed text-[var(--fg)]/40">
-                      Gmail / GitHub / Telegram : bientôt disponible avec vérification par email.
+                      {t.soonIdentities}
                     </p>
                   </div>
                 </Card>
 
                 <Card className="bg-[var(--card)]">
-                  <h2 className="lab-display text-xl font-extrabold">Comptes liés</h2>
+                  <h2 className="lab-display text-xl font-extrabold">{t.linkedAccounts}</h2>
                   <ul className="mt-3 space-y-2">
                     {summary.account.codes.map((item, index) => (
                       <li
@@ -507,16 +678,14 @@ export function AccountDashboard({ whatsappNumber }: { whatsappNumber: string | 
                       >
                         <span className="truncate">{maskSessionCode(item)}</span>
                         <span className="shrink-0 text-[9px] font-black uppercase tracking-[0.1em] text-[var(--fg)]/40">
-                          {index === 0 ? "principal" : "lié"}
+                          {index === 0 ? t.principal : t.linked}
                         </span>
                       </li>
                     ))}
                   </ul>
-                  <p className="mt-3 text-[10px] font-bold text-[var(--fg)]/45">
-                    Chaque code ouvre le même solde. Garde-les privés.
-                  </p>
+                  <p className="mt-3 text-[10px] font-bold text-[var(--fg)]/45">{t.codesNote}</p>
                   <div className="mt-4 border-t-2 border-dashed border-[var(--fg)]/15 pt-3">
-                    <Eyebrow>WhatsApp lié</Eyebrow>
+                    <Eyebrow>{t.whatsappLinked}</Eyebrow>
                     {identities.length > 0 ? (
                       <ul className="mt-2 space-y-1">
                         {identities.map((identity) => (
@@ -534,7 +703,7 @@ export function AccountDashboard({ whatsappNumber }: { whatsappNumber: string | 
                       </ul>
                     ) : (
                       <p className="mt-2 text-[10px] font-bold text-[var(--fg)]/45">
-                        Aucun numéro lié. Envoie ton code CONNECT à Sahbi sur WhatsApp.
+                        {t.noNumber}
                       </p>
                     )}
                   </div>
@@ -542,9 +711,78 @@ export function AccountDashboard({ whatsappNumber }: { whatsappNumber: string | 
               </div>
 
               <Card className="mt-6 bg-[var(--card)]">
-                <h2 className="lab-display text-xl font-extrabold">Historique</h2>
-                <ul className="mt-3 max-h-64 space-y-2 overflow-auto pr-1">
-                  {summary.account.history.map((item) => (
+                <h2 className="lab-display text-xl font-extrabold">{t.memoryTitle}</h2>
+                {memory?.linked ? (
+                  <>
+                    <div className="mt-3 grid gap-4 sm:grid-cols-2">
+                      <div>
+                        <Eyebrow>{t.preferences}</Eyebrow>
+                        {memory.preferences.length > 0 ? (
+                          <ul className="mt-2 space-y-1 text-xs">
+                            {memory.preferences.map((item) => (
+                              <li
+                                key={item.key}
+                                className="flex items-start justify-between gap-2"
+                              >
+                                <span
+                                  dir="ltr"
+                                  className="font-mono text-[10px] text-[var(--fg)]/50"
+                                >
+                                  {item.key}
+                                </span>
+                                <span className="text-end font-bold">{item.value}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className="mt-2 text-[10px] font-bold text-[var(--fg)]/40">
+                            {t.noPreference}
+                          </p>
+                        )}
+                      </div>
+                      <div>
+                        <Eyebrow>{t.openCommitments}</Eyebrow>
+                        {memory.openCommitments.length > 0 ? (
+                          <ul className="mt-2 space-y-1 text-xs">
+                            {memory.openCommitments.map((item, index) => (
+                              <li
+                                key={`${item.title}-${index}`}
+                                className="flex items-start justify-between gap-2"
+                              >
+                                <span className="font-bold">{item.title}</span>
+                                <span className="shrink-0 text-[9px] uppercase text-[var(--fg)]/35">
+                                  {item.status}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className="mt-2 text-[10px] font-bold text-[var(--fg)]/40">
+                            {t.nothingPending}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    <p className="mt-3 text-[10px] font-bold text-[var(--fg)]/40">
+                      {t.peopleTracked.replace("{count}", String(memory.peopleCount))}
+                    </p>
+                  </>
+                ) : (
+                  <p className="mt-2 text-[10px] font-bold leading-relaxed text-[var(--fg)]/45">
+                    {t.memoryLocked}
+                  </p>
+                )}
+              </Card>
+
+              <Card className="mt-6 bg-[var(--card)]">
+                <div className="flex items-center justify-between gap-3">
+                  <h2 className="lab-display text-xl font-extrabold">{t.historyTitle}</h2>
+                  <span className="text-[9px] font-bold uppercase tracking-[0.1em] text-[var(--fg)]/35">
+                    {t.historyNote}
+                  </span>
+                </div>
+                <ul className="mt-3 max-h-64 space-y-2 overflow-auto pe-1">
+                  {summary.account.history.slice(0, 8).map((item) => (
                     <li
                       key={item.id}
                       className="flex items-start justify-between gap-3 border-b border-[var(--fg)]/10 pb-2 text-xs"
@@ -564,7 +802,7 @@ export function AccountDashboard({ whatsappNumber }: { whatsappNumber: string | 
               </Card>
             </>
           ) : (
-            <p className="mt-8 text-sm font-bold text-[var(--fg)]/60">Chargement…</p>
+            <p className="mt-8 text-sm font-bold text-[var(--fg)]/60">{t.loading}</p>
           )}
         </>
       )}
