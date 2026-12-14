@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 
 import { SandboxPay } from "@/components/payments/SandboxPay";
 import { SiteShell } from "@/components/site/SiteShell";
-import { configuredPaymentProvider } from "@/lib/payments/config";
+import { getPaymentProvider } from "@/lib/payments/provider";
 import { getPaymentIntent, tokenMatches } from "@/lib/payments/intents";
 import { langDir, siteLang } from "@/lib/site-language";
 import { getSupabaseAdmin } from "@/lib/supabase/client";
@@ -50,7 +50,7 @@ export default async function SandboxCheckoutPage({
   const lang = siteLang(query.lang);
   const token = typeof query.token === "string" ? query.token : "";
 
-  if (!UUID.test(id) || !token || configuredPaymentProvider() !== "sandbox") notFound();
+  if (!UUID.test(id) || !token || getPaymentProvider().id !== "sandbox") notFound();
 
   const intent = await getPaymentIntent(getSupabaseAdmin(), id).catch(() => null);
   if (!intent || !tokenMatches(token, intent.token)) notFound();

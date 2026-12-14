@@ -10,7 +10,7 @@
 
 import { z } from "zod";
 
-import { configuredPaymentProvider } from "@/lib/payments/config";
+import { getPaymentProvider } from "@/lib/payments/provider";
 import { getPaymentIntent, tokenMatches } from "@/lib/payments/intents";
 import { getSupabaseAdmin } from "@/lib/supabase/client";
 
@@ -26,7 +26,7 @@ const schema = z.object({
 });
 
 export async function POST(request: Request): Promise<Response> {
-  if (configuredPaymentProvider() !== "sandbox") {
+  if (getPaymentProvider().id !== "sandbox") {
     return Response.json({ error: "payment_unavailable" }, { status: 503 });
   }
 

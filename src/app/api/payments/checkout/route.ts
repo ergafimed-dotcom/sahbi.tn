@@ -12,7 +12,7 @@ import { z } from "zod";
 
 import { parseCheckoutItem, CheckoutError } from "@/lib/payments/catalog";
 import { createCheckout } from "@/lib/payments/checkout";
-import { PaymentUnavailableError } from "@/lib/payments/config";
+import { PaymentUnavailableError } from "@/lib/payments/provider";
 import { clientKey, rateLimit, rateLimitResponse } from "@/lib/rate-limit";
 import { logger } from "@/lib/logger";
 

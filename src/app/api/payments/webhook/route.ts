@@ -1,52 +1,46 @@
 /**
  * Payment provider webhook.
  *
- * Contract for the first real gateway adapter (Konnect, Paymee, Stripe…):
- * raw JSON body + `x-payment-signature: sha256=<hex HMAC-SHA256>` signed with
- * PAYMENT_WEBHOOK_SECRET.
+ * The active adapter (see src/lib/payments/provider.ts) verifies the request
+ * with its own signature scheme and maps it to a VerifiedPaymentEvent. The
+ * fulfilment below is provider-independent and idempotent: a retried webhook
+ * never upgrades twice or adds credits twice (complete_payment locks the row).
  *
+ * Generic sandbox contract:
+ *   raw JSON body + `x-payment-signature: sha256=<hex HMAC-SHA256>`
+ *   signed with PAYMENT_WEBHOOK_SECRET:
  *   { "intentId": "…", "status": "paid" | "failed",
  *     "providerRef": "…", "amountTnd": 49 }
- *
- * The signature is verified BEFORE anything is read, and a paid event only
- * goes through complete_payment(), which is idempotent (a retried webhook
- * never upgrades twice or adds credits twice).
  */
 
-import { SERVER_ENV } from "@/lib/contracts/env";
-import { verifyWebhookSignature } from "@/lib/payments/signature";
+import { PaymentUnavailableError, getPaymentProvider } from "@/lib/payments/provider";
 import { getSupabaseAdmin } from "@/lib/supabase/client";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-interface PaymentEvent {
-  intentId?: string;
-  status?: string;
-  providerRef?: string;
-  amountTnd?: number;
-}
-
 export async function POST(request: Request): Promise<Response> {
-  const secret = process.env[SERVER_ENV.paymentWebhookSecret] ?? "";
-  if (!secret) {
-    return Response.json({ error: "Webhook non configuré." }, { status: 503 });
-  }
-
+  const provider = getPaymentProvider();
   const raw = await request.text();
-  const signature = request.headers.get("x-payment-signature") ?? "";
-  if (!verifyWebhookSignature(raw, signature, secret)) {
-    return Response.json({ error: "Signature invalide." }, { status: 401 });
+
+  let event;
+  try {
+    event = await provider.verifyWebhook({
+      rawBody: raw,
+      headers: Object.fromEntries(request.headers),
+    });
+  } catch (error) {
+    if (error instanceof PaymentUnavailableError) {
+      return Response.json({ error: "Webhook non configuré." }, { status: 503 });
+    }
+    return Response.json(
+      { error: error instanceof Error ? error.message : "Webhook impossible." },
+      { status: 503 },
+    );
   }
 
-  let event: PaymentEvent;
-  try {
-    event = JSON.parse(raw) as PaymentEvent;
-  } catch {
-    return Response.json({ error: "Corps invalide." }, { status: 400 });
-  }
-  if (typeof event.intentId !== "string" || event.intentId.length === 0) {
-    return Response.json({ error: "intentId manquant." }, { status: 400 });
+  if (!event) {
+    return Response.json({ error: "Signature ou corps invalide." }, { status: 401 });
   }
 
   const admin = getSupabaseAdmin();
@@ -61,15 +55,11 @@ export async function POST(request: Request): Promise<Response> {
     return Response.json({ ok: true, result: data });
   }
 
-  if (event.status === "failed") {
-    const { error } = await admin
-      .from("payment_intents")
-      .update({ status: "failed" })
-      .eq("id", event.intentId)
-      .eq("status", "pending");
-    if (error) return Response.json({ error: error.message }, { status: 500 });
-    return Response.json({ ok: true, status: "failed" });
-  }
-
-  return Response.json({ ok: true, ignored: true });
+  const { error } = await admin
+    .from("payment_intents")
+    .update({ status: "failed" })
+    .eq("id", event.intentId)
+    .eq("status", "pending");
+  if (error) return Response.json({ error: error.message }, { status: 500 });
+  return Response.json({ ok: true, status: "failed" });
 }

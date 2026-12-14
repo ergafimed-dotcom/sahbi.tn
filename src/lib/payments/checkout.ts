@@ -12,7 +12,7 @@ import {
   resolveCheckoutItem,
   type CheckoutItem,
 } from "./catalog";
-import { configuredPaymentProvider, PaymentUnavailableError } from "./config";
+import { getPaymentProvider, PaymentUnavailableError } from "./provider";
 
 export interface CheckoutResult {
   intentId: string;
@@ -27,8 +27,8 @@ export async function createCheckout(input: {
   item: CheckoutItem;
   origin: string;
 }): Promise<CheckoutResult> {
-  const provider = configuredPaymentProvider();
-  if (provider !== "sandbox") throw new PaymentUnavailableError();
+  const provider = getPaymentProvider();
+  if (!provider.enabled) throw new PaymentUnavailableError(provider.id);
 
   const summary = await (await getAccountStore()).get(input.code);
   if (!summary) throw new CheckoutError("Compte introuvable.");
@@ -66,11 +66,19 @@ export async function createCheckout(input: {
   if (error) throw new Error(error.message);
 
   const origin = input.origin.replace(/\/+$/, "");
+  const session = await provider.createCheckout({
+    intentId: data.id,
+    token: data.token,
+    amountTnd: resolved.amountTnd,
+    origin,
+    label: resolved.label,
+  });
+
   return {
     intentId: data.id,
     token: data.token,
-    url: `${origin}/paiement/sandbox/${data.id}?token=${data.token}`,
+    url: session.url,
     amountTnd: resolved.amountTnd,
-    provider,
+    provider: provider.id,
   };
 }

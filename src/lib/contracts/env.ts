@@ -54,6 +54,13 @@ export const SERVER_ENV = {
   /** Payment layer: sandbox is opt-in; a real gateway plugs in later. */
   paymentProvider: "PAYMENT_PROVIDER",
   paymentWebhookSecret: "PAYMENT_WEBHOOK_SECRET",
+  /** Real gateways (adapters in src/lib/payments/providers, disabled until set). */
+  konnectApiKey: "KONNECT_API_KEY",
+  konnectWebhookSecret: "KONNECT_WEBHOOK_SECRET",
+  paymeeApiKey: "PAYMEE_API_KEY",
+  paymeeWebhookSecret: "PAYMEE_WEBHOOK_SECRET",
+  stripeSecretKey: "STRIPE_SECRET_KEY",
+  stripeWebhookSecret: "STRIPE_WEBHOOK_SECRET",
 } as const;
 
 export const PUBLIC_ENV = {
