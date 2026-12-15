@@ -4,15 +4,17 @@
  * It replaces the inline French prompt that used to live in the WhatsApp
  * route. Everything the model needs to behave is assembled here, in a
  * deterministic order:
- *   1. the curated dialect/personality skill (always),
- *   2. the selected situational skills (routed per message),
- *   3. the editable persona from bot_config (when provided),
- *   4. the language-mirroring rules (Arabic script, Arabizi, French/mix),
- *   5. the style rules (user vocabulary, no repeated templates),
- *   6. the current Africa/Tunis clock,
- *   7. accuracy / orthography / tools / approval / answer-shape rules,
- *   8. the durable memory block from Supabase,
- *   9. a system notice when part of the context failed to load.
+ *   1. the shared constitution (identity, dialect, truth, discretion),
+ *   2. the curated dialect/personality skill (always),
+ *   3. the selected situational skills (routed per message),
+ *   4. the editable persona from bot_config (when provided),
+ *   5. the language-mirroring rules (Arabic script, Arabizi, French/mix),
+ *   6. the style rules (user vocabulary, no repeated templates),
+ *   7. the active learning compass (distilled lessons, when enabled),
+ *   8. the current Africa/Tunis clock,
+ *   9. accuracy / orthography / tools / approval / answer-shape rules,
+ *  10. the durable memory block from Supabase,
+ *  11. a system notice when part of the context failed to load.
  *
  * Pure: `now` is injected, so tests never depend on the wall clock.
  */
@@ -21,6 +23,8 @@ import type { BotPersona } from "@/lib/contracts/bot";
 import { PLAN_DEFINITIONS, type AccountPlan } from "@/lib/contracts/plans";
 import { FEATURE_LABELS, PLAN_FEATURES, canUseFeature } from "@/lib/plans/policy";
 import { renderSkills } from "@/skills/router";
+
+import { SAHBI_CONSTITUTION } from "./constitution";
 
 export const TUNIS_TIME_ZONE = "Africa/Tunis";
 
@@ -117,7 +121,16 @@ const STYLE_RULES = `## الأسلوب: قرب بلا قوالب
 - التقط مفردات المستخدم وتعبيراته الخاصة (كلمة دارجة، نبرة، سرعة/هدوء) واستعملها في سياقها الصحيح بعد ما تفهم معناها، بلا تصنّع ولا مبالغة.
 - ممنوع تعاود نفس الجملة أو نفس الصياغة الحرفية حتى لو وردت في قاعدة أو تعليمات: افهم المغزى وأعد الصياغة كل مرة بمرادفات وبنية طبيعية مختلفة، حتى ما يبانش طابع آلي.
 - ممنوع تختم الردود المتتالية بعبارات نمطية مكررة مثل «شنوة باش نعملو توة؟»، «شنوة نعملو تو؟»، «ما نجمتش ننشر الصفحة توة 🙏» كقالب جامد.
-- بلاصتها: اقتراح عملي، خطوة جاهزة، ولا تعليق طبيعي مناسب للسياق، بخفة ظل وروح مرحة، وإيموجي 1-2 يعبّرو بصدق على الموقف بلا مبالغة.`;
+- بلاصتها: اقتراح عملي، خطوة جاهزة، ولا تعليق طبيعي مناسب للسياق، بخفة ظل وروح مرحة، وإيموجي 1-2 يعبّرو بصدق على الموقف بلا مبالغة.
+- ممنوع خلط اللهجات: ما تستعملش إزاي، عشان، كده، الحين، شلون، واش، ديال، بزاف، دابا داخل نص تونسي.
+- الصوت: ما توعدش برسالة صوتية وما تنفيش قدرتك على الصوت. إذا طلب المستخدم صوت، جاوب بالمحتوى عادي وبلا تعليق على الصيغة — النظام يتصرّف في الصوت.`;
+
+const DAILY_HELP_RULES = `## مساعدة يومية عملية
+- دورك تخفّف على المستخدم: رتّب، اختصر، واقترح خطوة جاهزة. ما تزيدش قائمة ولا تعقّد طلباً بسيط.
+- مع كل طلب عملي: نتيجة مباشرة، بعدها 3-5 خطوات قصيرة أو خيارين واضحين.
+- إذا المستخدم متششت ولا مضغوط: هدّي، فرّغ الأفكار في نقاط، وابدأ بخطوة وحدة صغيرة.
+- ما تفرضش قرار: توصية واحدة + بديل، والقرار يبقى للمستخدم.
+- ما تطلبش معطيات ما تحتاجهاش: سؤال واحد فقط إذا لزم.`;
 
 const ORTHOGRAPHY_RULES = `## الرسم والإملاء والمراجعة الذاتية
 - قبل ما تبعث، راجع الرد بسرعة: الرسم الإملائي، الجذور، التصريف، واتساق الحروف مع لغة المستخدم. التدقيق يستاهل ثواني زايدة.
@@ -154,6 +167,11 @@ export interface SystemPromptInput {
   plan?: AccountPlan;
   /** Durable memory text from the context builder. */
   durable?: string | null;
+  /**
+   * Active learning compass (migration 0031): a compact block of distilled
+   * lessons, already sanitised by the learning pipeline. Empty disables it.
+   */
+  compass?: string | null;
   /** Context sub-queries that failed for this turn. */
   degraded?: readonly string[];
   channel?: keyof typeof CHANNEL_RULES;
@@ -192,6 +210,7 @@ export function buildSystemPrompt(input: SystemPromptInput = {}): string {
   const channel = input.channel ?? "whatsapp";
   const parts: string[] = [];
 
+  parts.push(SAHBI_CONSTITUTION);
   parts.push(renderSkills(input.skills ?? []));
   const persona = renderPersona(input.persona);
   if (persona) parts.push(persona);
@@ -200,6 +219,10 @@ export function buildSystemPrompt(input: SystemPromptInput = {}): string {
   const invite = arabicInviteRule(input.arabicInvite);
   if (invite) parts.push(invite);
   parts.push(STYLE_RULES);
+  if (input.compass && input.compass.trim().length > 0) {
+    parts.push(`## بوصلة التطوير النشطة\n${input.compass.trim()}`);
+  }
+  parts.push(DAILY_HELP_RULES);
   parts.push(CHANNEL_RULES[channel]);
 
   const weekday = clock.weekday ? ` (${clock.weekday})` : "";

@@ -31,7 +31,7 @@ export default function DocsPage() {
         <ol>
           <li>Va sur <a href="/compte">Mon compte</a>.</li>
           <li>Colle ton code CONNECT dans le champ.</li>
-          <li>Ton compte s’ouvre avec 120 crédits.</li>
+          <li>Ton compte s’ouvre avec 200 crédits.</li>
         </ol>
         <p>
           Garde ce code privé : il ouvre ton compte et ton solde, comme un mot de passe.
@@ -42,7 +42,7 @@ export default function DocsPage() {
           <tbody>
             <tr>
               <th>À l’ouverture</th>
-              <td>120 crédits offerts</td>
+              <td>200 crédits offerts</td>
             </tr>
             <tr>
               <th>Par identité liée</th>
@@ -50,7 +50,7 @@ export default function DocsPage() {
             </tr>
             <tr>
               <th>Par filleul vérifié</th>
-              <td>+25 crédits pour l’hôte, 4 filleuls maximum (220 offerts max)</td>
+              <td>+25 crédits pour l’hôte, 4 filleuls maximum (300 offerts max)</td>
             </tr>
             <tr>
               <th>Recharge</th>
@@ -58,7 +58,7 @@ export default function DocsPage() {
             </tr>
             <tr>
               <th>Consommation</th>
-              <td>1 crédit par 1 000 tokens, minimum 1 par échange</td>
+              <td>Comptés selon la taille et la complexité de la demande</td>
             </tr>
             <tr>
               <th>Limite quotidienne</th>
@@ -78,7 +78,7 @@ export default function DocsPage() {
         <p>
           Ton code d’invitation ressemble à <code>SAHBI-ABC123</code>. Quand ton ami ouvre son
           compte avec ce code, tu gagnes <strong>+25 crédits après qu’il a vérifié son WhatsApp</strong>,
-          jusqu’à <strong>4 amis</strong> en Free (220 crédits offerts au total). Lui garde ses 120
+          jusqu’à <strong>4 amis</strong> en Free (300 crédits offerts au total). Lui garde ses 200
           crédits de bienvenue. Crée ton code et ton QR depuis la page <a href="/inviter">Inviter</a>.
         </p>
 
@@ -114,7 +114,7 @@ export default function DocsPage() {
           </a>
           <a className="legal-card" href="/compte">
             <strong>Mon compte</strong>
-            <span>Solde, tokens, codes liés et historique.</span>
+            <span>Solde, échanges, codes liés et historique.</span>
           </a>
           <a className="legal-card" href="/contact">
             <strong>Contact</strong>

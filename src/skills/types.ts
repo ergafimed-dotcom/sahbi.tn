@@ -8,6 +8,10 @@ export const SKILL_IDS = [
   "work-study",
   "family-daily",
   "trust-safety",
+  "day-planning",
+  "quick-decisions",
+  "study-summary",
+  "calm-focus",
   "task-craft",
 ] as const;
 

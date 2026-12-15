@@ -22,7 +22,7 @@ const TXT = {
     copied: "Copié ✓",
     referralLabel: "Code d’invitation (recommandé)",
     referralHint:
-      "Ton hôte gagne +25 crédits après vérification de ton WhatsApp, et toi tu démarres avec 120 crédits.",
+      "Ton hôte gagne +25 crédits après vérification de ton WhatsApp, et toi tu démarres avec 200 crédits.",
     openWhatsApp: "Ouvrir WhatsApp",
     openWeb: "Continuer vers WhatsApp Web",
     footer: "Aucune application Sahbi à installer. Gratuit.",
@@ -41,7 +41,7 @@ const TXT = {
     copied: "تنسخ ✓",
     referralLabel: "كود الدعوة (موصى بيه)",
     referralHint:
-      "صاحبك يربح +25 نقطة من بعد ما يثبّت واتسابو، وأنت تبدأ بـ120 نقطة.",
+      "صاحبك يربح +25 نقطة من بعد ما يثبّت واتسابو، وأنت تبدأ بـ200 نقطة.",
     openWhatsApp: "حل واتساب",
     openWeb: "كمّل في واتساب ويب",
     footer: "ما فمّاش تطبيق Sahbi تحمّلو. مجاني.",

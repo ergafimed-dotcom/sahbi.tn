@@ -14,11 +14,11 @@ legacy fallback and as an MCP consumer.
 | --- | --- |
 | Runtime | Next.js 16 (App Router, Node runtime), React 19, TypeScript 6 |
 | Database / auth | Supabase (Postgres, service role, RLS enabled with no policies) |
-| Model | Gemini REST (`gemini-3.5-flash-lite` for the free plan, `gemini-3.5-flash` for pro) |
+| Model | Gemini REST (brain, vision, audio; `gemini-3.5-flash-lite` / `-flash`), Groq (fast chat), OpenRouter (free then regular model for code/deep analysis) |
 | Channel | Meta WhatsApp Cloud API (signature, text, image, document, audio) |
 | External apps | Composio per-user sessions (Gmail, Canva, GitHub, ...) |
 | Web | Exa primary, Tavily fallback |
-| Media | `sharp`, `qrcode` |
+| Media | `sharp`, `qrcode`; Azure Speech / edge-tts for voice replies |
 | Scheduling | `scheduled_jobs` + `/api/jobs/run` + `vercel.json` cron (`*/5`) |
 
 ## Principles
@@ -40,6 +40,7 @@ legacy fallback and as an MCP consumer.
 6. **Reads do not pollute the ledger.** Only side-effecting tools append to
    `action_logs` (`LOGGED_TOOLS`).
 7. **Server-only secrets.** `SUPABASE_SERVICE_ROLE_KEY`, `GEMINI_API_KEY`,
+   `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `AZURE_SPEECH_KEY`,
    `SAHBI_MCP_SECRET` and provider tokens never reach the browser.
 
 ## Components
@@ -51,8 +52,10 @@ legacy fallback and as an MCP consumer.
 | WhatsApp gateway | `src/app/api/whatsapp/webhook/`, `src/whatsapp/` | Meta signature/parse/send, idempotency, debounce, media, brain call |
 | Brain | `src/brain/` | Model loop, tool declarations, tool dispatcher, approvals |
 | Prompt builder | `src/lib/prompt/` | ONE system prompt: identity, skills, Tunis clock, rules |
-| Skills | `src/skills/` | 8 compact Tunisian playbooks + keyword router (budgeted) |
+| Skills | `src/skills/` | 12 compact Tunisian playbooks + keyword router (budgeted) |
 | Context | `src/lib/context/` | 12-message window, durable block, follow-up hints, degraded flags |
+| AI routing | `src/lib/ai/` | Task -> provider chain (Groq / OpenRouter / Gemini), key pool, budgets |
+| Voice replies | `src/lib/voice/` | Explicit-request detection, 120 s allowance, clip planner, Azure/edge-tts |
 | MCP bridge | `src/mcp/`, `src/app/api/mcp/` | 18 stateless JSON-RPC tools (Bearer) for external agents |
 | Jobs | `src/jobs/`, `src/app/api/jobs/run/` | Reminders, background tasks, retention, retries |
 | Memory layer | `src/memory/` | Supabase repositories + approval lifecycle |
@@ -131,14 +134,29 @@ text answer.
   to a 1-based pool index: `vision=2,audio=3,chat=1,writing=4,drafting=5,complex=6`.
   A task without a role uses the first key, and every key remains a fallback.
 - `src/lib/ai/keys.ts` parses the pool/roles; `src/lib/ai/router.ts` maps a
-  task to a model and an ordered target chain (role key -> other keys ->
-  Groq for text tasks) and runs it with a total budget. Only transient
-  failures fall back: 429/quota, 5xx and timeouts. A 400 or a truncated
-  answer stops immediately.
-- `GROQ_API_KEY` + `GROQ_MODEL` enable `src/lib/ai/groq.ts` as a text-only
-  fallback (OpenAI-compatible, `GROQ_BASE_URL` defaults to
-  `https://api.groq.com/openai/v1`). Groq never serves voice, images or the
-  brain's tool-calling rounds.
+  task to an ordered target chain and runs it with a total budget:
+  - `chat` -> Groq first (fast everyday conversation), then Gemini;
+  - `writing` / `drafting` -> Gemini first, then Groq;
+  - `complex` / `code` -> OpenRouter free model, then the regular model, then
+    Gemini (deep analysis and whole HTML pages);
+  - `vision` / `audio` -> Gemini only.
+  Only transient failures fall back: expired/missing credits (401/402),
+  unknown model (404), throttling (408/409/429), 5xx and timeouts. A 400/422
+  or a truncated answer stops immediately.
+- `GROQ_API_KEY` + `GROQ_MODEL` enable `src/lib/ai/groq.ts` as the text-only
+  fast path (OpenAI-compatible, `GROQ_BASE_URL` defaults to
+  `https://api.groq.com/openai/v1`). Groq never serves voice, images, code or
+  the brain's tool-calling rounds.
+- `OPENROUTER_API_KEY` + `OPENROUTER_FREE_MODEL` / `OPENROUTER_MODEL` enable
+  `src/lib/ai/openrouter.ts` for long/code/research text
+  (`OPENROUTER_BASE_URL` defaults to `https://openrouter.ai/api/v1`). The free
+  model is tried first on every key; a 402/429 falls through to the regular
+  model.
+- `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `AZURE_SPEECH_KEY` (and its region)
+  accept a comma-separated list (`key1,key2`): values are trimmed,
+  de-duplicated, and each key becomes one attempt in the same bounded
+  fallback chain. Azure regions pair with keys by position, or one region
+  serves every key.
 - The WhatsApp brain records its attempts in the existing `recordUsage`
   label: `WhatsApp fast reply · chat/gemini/gemini-3.5-flash-lite/gemini#2`.
 
@@ -147,9 +165,11 @@ text answer.
   the dialect core, the selected skills, the live **Africa/Tunis** date and
   time, accuracy rules, tool/approval rules, an optional degraded-context
   notice, and the durable memory block.
-- `src/skills/catalog.ts`: 8 compact playbooks (dialect core, bills, money,
-  admin, work/study, family/daily, trust/safety, task craft), distilled from
-  the external OpenBot pack. No research tables, no fixed prices.
+- `src/skills/catalog.ts`: 12 compact playbooks (dialect core, bills, money,
+  admin, work/study, family/daily, trust/safety, day planning, quick
+  decisions, study/summary, calm/focus, task craft), distilled from the
+  external OpenBot pack and `sahbi2027.txt`. No research tables, no fixed
+  prices.
 - `src/skills/router.ts`: keyword scoring, max 2 situational skills, always
   the core, total budget `SKILL_CHAR_BUDGET = 4600` characters.
 - `src/lib/context/follow-up.ts`: «كمّل»، «بدلو»، «ترجملي» get an explicit
@@ -215,6 +235,30 @@ text answer.
   - marker + real text -> the marker is stripped and a system note tells the
     model the attachment is unreadable, so it never guesses the content.
 
+## Voice replies (on demand)
+
+- Never automatic: `parseVoiceReplyIntent` requires an explicit target
+  («بصوتك»، «رسالة صوتية»، «réponds en vocal») plus a request cue; a mention of
+  an inbound audio is ignored and any negation («بلا صوت») disables it.
+- **120 s lifetime per user**, stored in `voice_reply_budgets` and changed only
+  by atomic RPCs (`voice_budget_status/claim/settle`, migration 0030). Voice
+  never consumes credits.
+- `src/lib/voice/plan.ts` cuts the answer into clips capped at 5/15/25 s
+  (default 15), packs short sentences and never crosses the remaining
+  allowance. The estimated seconds are reserved before synthesis, then the
+  unused part is refunded.
+- Providers: Azure Speech `ar-TN-HediNeural` (primary), then an optional HTTP
+  edge-tts gateway. A provider failure refunds the reservation, and the caller
+  falls back to the text answer so the user is never left without a reply.
+  Duration is measured from the real MP3 frames (`src/lib/voice/mp3.ts`).
+- Wired in the webhook core after the brain answers: `voiceReply` sends the
+  clips, `recordVoiceReply` logs the spoken answer as the assistant turn. When
+  voice is asked but cannot be produced (allowance finished, no provider,
+  synthesis error), the text answer still goes out, followed by a short
+  notice. Voice is off by itself until `AZURE_SPEECH_KEY` /
+  `AZURE_SPEECH_REGION` (or `EDGE_TTS_ENDPOINT`) are set and migration 0030 is
+  applied.
+
 ## Tools (MCP)
 
 All 18 tools are in `src/mcp/tools.ts`; the MCP server is stateless JSON-RPC
@@ -273,6 +317,10 @@ duration, memory commands, reminders, image generation, e-mail preview +
 
 `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `GEMINI_API_KEY`,
 `SAHBI_MCP_SECRET`, `CRON_SECRET` (optional),
+`GROQ_API_KEY`, `GROQ_MODEL` (optional fast path),
+`OPENROUTER_API_KEY`, `OPENROUTER_MODEL`, `OPENROUTER_FREE_MODEL` (optional
+long/code path), `AZURE_SPEECH_KEY`, `AZURE_SPEECH_REGION`,
+`AZURE_SPEECH_VOICE`, `EDGE_TTS_ENDPOINT`, `EDGE_TTS_VOICE` (optional voice),
 `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_ACCESS_TOKEN`,
 `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_API_VERSION`,
 `SAHBI_REACTIONS` (optional, `off` disables reaction hints),
@@ -304,6 +352,8 @@ duration, memory commands, reminders, image generation, e-mail preview +
 | `0026_initiative_controls.sql` | per-conversation pause, global switch, dashboard index |
 | `0027_payments.sql` | `payment_intents`, plan expiry, idempotent `complete_payment`, `expire_plans` |
 | `0028_media_free_and_image_charge.sql` | media reading stays Free, fixed image charge, accurate plan copy |
+| `0029_final_credit_equation.sql` | 200 welcome credits, 300 cap, 2 500 tokens per credit |
+| `0030_voice_reply_budget.sql` | `voice_reply_budgets`, 120 s per user, atomic claim/settle RPCs |
 
 All tables have RLS enabled with no policies: only the service role can read or
 write.

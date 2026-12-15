@@ -29,7 +29,7 @@ export const DEFAULT_BOT_CONFIG: Record<string, unknown> = {
   "copy.referral_reward":
     "صديقك فتح حساب بكودك: +{amount} نقطة. باقي {remaining} دعوات في Free.",
   "copy.referral_capped":
-    "وصلت للحد 4 أصدقاء في Free (220 نقطة كحد أقصى). للمزيد بدّل لـ Pro.",
+    "وصلت للحد 4 أصدقاء في Free (300 نقطة كحد أقصى). للمزيد بدّل لـ Pro.",
   "copy.arabic_invite":
     "بالمناسبة، تحب تكتبلي بالحروف العربية؟ أنا تونسي ونفهم الدارجة العربية أحسن، وإذا تحب تكمّل بلغتك عادي، نتبعك 😄",
   "initiative.enabled": true,
@@ -46,7 +46,7 @@ export const DEFAULT_BOT_CONFIG: Record<string, unknown> = {
     "يا {name}، فكرة صغيرة: {task} — نكمّلوها اليوم ولا نشوفوها من بعد؟",
   ],
   "plan.free.pitch":
-    "Free: 120 نقطة، محادثة تونسية، تذكيرات ومهام بسيطة، ملاحظات، قراءة الصور والوثائق والصوت، صور عادية وصفحات تفاعلية.",
+    "Free: 200 نقطة، محادثة تونسية، تذكيرات ومهام بسيطة، ملاحظات، قراءة الصور والوثائق والصوت، صور عادية وصفحات تفاعلية.",
   "plan.pro.pitch":
     "Pro: كل ميزات Free + الصور HD، الفيديو، البحث العميق، ربط الحسابات ونقاط أكثر.",
   "plan.studio_pro.pitch":
@@ -57,7 +57,7 @@ export const DEFAULT_BOT_CONFIG: Record<string, unknown> = {
   "weights.referral_credits": 25,
   "weights.max_referral_rewards": 4,
   "weights.free_credit_cap": 220,
-  "weights.credits_per_1k_tokens": 1,
+  "weights.tokens_per_credit": 2500,
   "weights.low_credit_threshold": 10,
   "weights.initiative_window_hours": 20,
   "weights.initiative_quiet_minutes": 90,

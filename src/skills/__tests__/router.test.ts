@@ -33,6 +33,26 @@ describe("selectSkills", () => {
     expect(selectSkills("لخّصلي هالملاحظات في جدول")).toContain("task-craft");
   });
 
+  it("routes day planning to its own playbook", () => {
+    expect(selectSkills("نظّملي يومي، مشغول برشا وما نلحقش")).toContain("day-planning");
+  });
+
+  it("routes a small decision or a message to quick-decisions", () => {
+    expect(selectSkills("محتار بين زوز خدمات، اكتبلي رسالة للمدير")).toContain(
+      "quick-decisions",
+    );
+  });
+
+  it("routes revision and exams to study-summary", () => {
+    expect(selectSkills("عندي امتحان، كيفاش نراجع ونلخّص")).toContain("study-summary");
+  });
+
+  it("routes stress and scattered thoughts to calm-focus", () => {
+    expect(selectSkills("قاعد نتششت وضايقني الضغط، ما نجمش نركز")).toContain(
+      "calm-focus",
+    );
+  });
+
   it("routes shorten/rewrite wording to task-craft", () => {
     expect(selectSkills("قصّرلي هذا النص وعاود صياغته")).toContain("task-craft");
     expect(selectSkills("summarize this for WhatsApp")).toContain("task-craft");
@@ -55,6 +75,8 @@ describe("renderSkills", () => {
     const block = renderSkills([]);
     expect(block).toContain("الدارجة التونسية");
     expect(block).toContain("ما ... ش");
+    expect(block).toContain("Code-switching");
+    expect(block).toContain("إزاي");
   });
 
   it("adds the selected skill and ignores unknown ids", () => {

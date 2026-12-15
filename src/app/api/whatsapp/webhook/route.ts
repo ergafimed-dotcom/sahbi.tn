@@ -51,6 +51,11 @@ import {
 import { PLAN_DEFINITIONS, IMAGE_CREDIT_COSTS, type AccountPlan } from "@/lib/contracts/plans";
 import { createSupabaseApprovalService, createSupabaseMemoryService } from "@/memory";
 import { CONTEXT_MESSAGE_LIMIT, buildTurnContext } from "@/lib/context/builder";
+import { VOICE_REPLY_LIMITS } from "@/lib/contracts/voice";
+import { parseVoiceReplyIntent } from "@/lib/voice/intent";
+import { speechSynthesizersFromEnv } from "@/lib/voice/providers";
+import { synthesizeVoiceReply } from "@/lib/voice/reply";
+import { createSupabaseVoiceBudgetStore } from "@/lib/voice/store";
 import {
   createSupabaseContextStore,
   eraseMessagesMentioning,
@@ -104,6 +109,8 @@ import {
 import { latestEditablePage, trackPage } from "@/lib/pages/store";
 import { replaceBrokenCloudLinks } from "@/lib/pages/links";
 import { logger } from "@/lib/logger";
+import { activeCompass, captureTurnSignals } from "@/lib/learning";
+import { withConstitution } from "@/lib/prompt/constitution";
 
 import {
   CHUNK_PAUSE_MS,
@@ -127,6 +134,7 @@ import {
   sendMetaReaction,
   sendMetaText,
   sendMetaTypingIndicator,
+  sendMetaVoice,
   uploadMetaMedia,
   wantsHighResolution,
 } from "@/whatsapp";
@@ -950,9 +958,11 @@ export async function POST(request: Request): Promise<Response> {
           );
         }
         try {
-          const generated = await generateTextWithFallback("complex", {
-            systemPrompt:
+          const generated = await generateTextWithFallback("code", {
+            systemPrompt: withConstitution(
               "You revise an existing HTML page. Reply with ONE full HTML5 document only: inline CSS in <style>, optional inline JS in <script>, no external libraries, no markdown fences, no explanations. Apply the requested change and keep everything else intact.",
+              { format: "html" },
+            ),
             history: [],
             userMessage: `الصفحة الحالية:\n${last.html}\n\nالتعديل المطلوب: ${pageEdit.instruction}`,
             timeoutMs: 90_000,
@@ -1044,9 +1054,11 @@ export async function POST(request: Request): Promise<Response> {
         }
 
         try {
-          const generated = await generateTextWithFallback("complex", {
-            systemPrompt:
+          const generated = await generateTextWithFallback("code", {
+            systemPrompt: withConstitution(
               "You build complete, self-contained HTML pages. Reply with ONE full HTML5 document only: inline CSS in <style>, optional inline JS in <script>, no external libraries, no markdown fences, no explanations. Mobile-first, accessible, in the user's language (Tunisian Arabic is fine for the text).",
+              { format: "html" },
+            ),
             history: [],
             userMessage: `الطلب: ${webRequest.brief}`,
             timeoutMs: 60_000,
@@ -1464,6 +1476,10 @@ export async function POST(request: Request): Promise<Response> {
       // short-follow-up pointer. Unit tested without Meta/Gemini.
       const botConfig = await getBotConfig();
       const copy = botCopy(botConfig);
+      // Distilled lessons (migration 0031). Disabled by default: the helper
+      // returns null immediately unless SAHBI_LEARNING_ENABLED=true, and the
+      // value is cached in-process so a turn rarely pays for a read.
+      const compass = await activeCompass();
       const { systemPrompt, userMessage } = buildBrainPrompt({
         text,
         quotedText,
@@ -1473,6 +1489,7 @@ export async function POST(request: Request): Promise<Response> {
         persona: botPersona(botConfig),
         arabicInvite: copy.arabicInvite,
         plan: account?.plan ?? "free",
+        compass,
         channel: "whatsapp",
       });
       // ONE brain: native function calling + internal tools + the durable
@@ -1567,6 +1584,22 @@ export async function POST(request: Request): Promise<Response> {
         }
       } catch {
         // Billing must never block the reply.
+      }
+
+      // Learning signals are written after the answer is ready, through
+      // waitUntil: the person never waits for the database. Disabled by
+      // default, best effort, and each signal is stored independently.
+      const learning = captureTurnSignals({
+        userId: user.id,
+        messageId,
+        text,
+        history,
+        toolErrors: result.toolErrors,
+      }).catch(() => 0);
+      try {
+        waitUntil(learning);
+      } catch {
+        void learning;
       }
 
       return finalReply;
@@ -1722,6 +1755,78 @@ export async function POST(request: Request): Promise<Response> {
     // Legacy agent answers that carry an image URL or a local artifact are
     // delivered as real WhatsApp media (helper: `src/whatsapp/agent-delivery.ts`).
     deliverImageFromAnswer: deliverAgentMedia,
+    // On-demand voice reply: ONLY when the person asks for it explicitly
+    // (dialect-aware intent, negations win). The allowance is 120 s per user,
+    // stored in its own table and never paid with credits. No Azure/edge key
+    // means no provider: the person gets the text answer plus a short notice,
+    // and nothing is charged.
+    voiceReply: async ({ phone, text, sourceText }) => {
+      const intent = parseVoiceReplyIntent(sourceText);
+      if (!intent.requested) return null;
+
+      try {
+        const synthesizers = speechSynthesizersFromEnv();
+        if (synthesizers.length === 0) {
+          logger.info("whatsapp.voice_unavailable", { reason: "no-provider" });
+          return {
+            notice: "الصوت موش متوفّر توّة، نجاوبك كتابة. جرّب تطلب الصوت لاحقاً.",
+          };
+        }
+
+        // The allowance belongs to the person (users.id), not to the credit
+        // account: voice is not billed and survives plan changes.
+        const user = await createSupabaseMemoryService().accounts.getOrCreateByPhone(phone);
+        const outcome = await synthesizeVoiceReply(
+          { userId: user.id, text, clipSeconds: intent.clipSeconds },
+          { budgets: createSupabaseVoiceBudgetStore(), synthesizers },
+        );
+
+        if (outcome.status === "ready") {
+          logger.info("whatsapp.voice_synthesized", {
+            provider: outcome.result.provider,
+            clips: outcome.result.clips.length,
+            spent_seconds: outcome.result.spentSeconds,
+            remaining_seconds: outcome.result.budget.remainingSeconds,
+          });
+          return {
+            clips: outcome.result.clips.map((clip) => ({
+              bytes: clip.bytes,
+              mimeType: clip.mimeType,
+            })),
+          };
+        }
+        if (outcome.status === "exhausted") {
+          logger.info("whatsapp.voice_exhausted", {
+            remaining_seconds: outcome.budget.remainingSeconds,
+          });
+          return {
+            notice: `سمحني، الـ${VOICE_REPLY_LIMITS.totalSeconds} ثانية متاع الصوت تكمّلت. توّة نجاوبك كتابة، وإذا تحب تفاصيل أكثر قولّي.`,
+          };
+        }
+        // No clips (empty answer): the text answer is enough, no notice.
+        return null;
+      } catch (error) {
+        // A broken TTS never costs the reply: the text is sent instead.
+        logger.warn("whatsapp.voice_synthesis_failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return {
+          notice: "سمحني، الصوت تخبط شوية. نجاوبك كتابة توّة.",
+        };
+      }
+    },
+    // A voice answer has no Meta text id: record it as the assistant turn so
+    // the next message still sees what was answered.
+    recordVoiceReply: async ({ phone, text }) => {
+      const user = await createSupabaseMemoryService().accounts.getOrCreateByPhone(phone);
+      await getSupabaseAdmin().from("messages").insert({
+        user_id: user.id,
+        wa_message_id: null,
+        role: "assistant",
+        content: text,
+        model: "sahbi-voice",
+      });
+    },
     // Inbound and outbound turns are already persisted with their Meta ids by
     // the webhook core and the sender: no second local copy exists anymore.
     sender: {
@@ -1795,6 +1900,10 @@ export async function POST(request: Request): Promise<Response> {
           { to, mediaId, filename, ...(caption ? { caption } : {}) },
           meta,
         );
+      },
+      sendVoice: async ({ to, bytes, mimeType }) => {
+        const mediaId = await uploadMetaMedia({ bytes, mimeType }, meta);
+        await sendMetaVoice({ to, mediaId }, meta);
       },
       markRead: (messageId) => markMetaMessageRead(messageId, meta),
       react: ({ to, messageId, emoji }) => sendMetaReaction({ to, messageId, emoji }, meta),

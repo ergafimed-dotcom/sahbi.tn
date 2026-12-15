@@ -14,6 +14,9 @@ coverage/
 .env
 .env.local
 .env*.local
+# temporary local secret imports (Vercel/CLI hand-off)
+local-env-import*.txt
+*-env-import*.txt
 
 # per-user local memory + pending link markers (never commit user data)
 data/discuss/

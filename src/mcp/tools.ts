@@ -30,6 +30,7 @@ import { publishConnectPage } from "@/lib/pages/connect-publish";
 import { trackPage } from "@/lib/pages/store";
 import { analyzeDocument } from "@/lib/gemini/client";
 import { runWithFallback } from "@/lib/ai/router";
+import { withConstitution } from "@/lib/prompt/constitution";
 import { resolveAttachment } from "@/lib/vision/attachments";
 import { SERVER_ENV } from "@/lib/contracts/env";
 import { getServerEnv } from "@/lib/env/server";
@@ -543,11 +544,14 @@ async function readImage(args: Record<string, unknown>): Promise<McpToolResult> 
       return analyzeDocument({
         base64: Buffer.from(found.bytes).toString("base64"),
         mimeType: found.mimeType,
-        prompt: [
-          "وصف الصورة بدقة بالدارجة التونسية (الموضوع، النصوص، الأرقام، التفاصيل المهمة).",
-          "إذا تكون نص أو فاتورة أو عقد، استخرج كل النصوص والأرقام والتواريخ كما هي.",
-          "ما تخترعش حاجة موش موجودة في الصورة.",
-        ].join(" "),
+        prompt: withConstitution(
+          [
+            "وصف الصورة بدقة بالدارجة التونسية (الموضوع، النصوص، الأرقام، التفاصيل المهمة).",
+            "إذا تكون نص أو فاتورة أو عقد، استخرج كل النصوص والأرقام والتواريخ كما هي.",
+            "ما تخترعش حاجة موش موجودة في الصورة.",
+          ].join(" "),
+          { format: "chat" },
+        ),
         model: target.model,
         timeoutMs: budget.timeoutMs ?? 60_000,
         credential: { apiKey: target.apiKey, baseUrl: target.baseUrl },

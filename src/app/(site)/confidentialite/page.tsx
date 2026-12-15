@@ -36,7 +36,7 @@ export default function ConfidentialitePage() {
             ouvrir ton espace sur le site.
           </li>
           <li>
-            <strong>Ton solde de crédits</strong>, l’historique des mouvements, le nombre de tokens
+            <strong>Ton solde de crédits</strong>, l’historique des mouvements, le nombre de messages
             consommés et le nombre d’échanges.
           </li>
           <li>

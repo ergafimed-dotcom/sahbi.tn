@@ -29,6 +29,8 @@ export interface BrainPromptInput {
   arabicInvite?: string;
   /** Current billing plan (the prompt states exactly what it unlocks). */
   plan?: AccountPlan;
+  /** Active learning compass (distilled lessons); null keeps the prompt lean. */
+  compass?: string | null;
   now?: Date;
   channel?: "whatsapp" | "site";
 }
@@ -55,6 +57,7 @@ export function buildBrainPrompt(input: BrainPromptInput): BrainPrompt {
       persona: input.persona,
       arabicInvite: input.arabicInvite,
       plan: input.plan,
+      compass: input.compass ?? null,
       degraded: input.degraded ?? [],
       channel: input.channel ?? "whatsapp",
     }),

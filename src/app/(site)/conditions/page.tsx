@@ -46,7 +46,7 @@ export default function ConditionsPage() {
         <h2>Crédits</h2>
         <ul>
           <li>
-            <strong>120 crédits offerts</strong> à l’ouverture d’un compte.
+            <strong>200 crédits offerts</strong> à l’ouverture d’un compte.
           </li>
           <li>
             <strong>+35 crédits</strong> quand une identité est liée au compte, réservé aux plans Pro
@@ -54,15 +54,16 @@ export default function ConditionsPage() {
           </li>
           <li>
             <strong>+25 crédits</strong> quand un ami ouvre son compte avec ton code d’invitation
-            et vérifie son WhatsApp, 4 amis maximum (220 crédits offerts au total).
+            et vérifie son WhatsApp, 4 amis maximum (300 crédits offerts au total).
           </li>
           <li>
             <strong>Recharge :</strong> des packs de crédits sont proposés sur la page Tarifs, 10 TND
             maximum par pack.
           </li>
           <li>
-            <strong>Consommation :</strong> 1 crédit par tranche de 1 000 tokens, minimum 1 crédit
-            par échange. Il n’y a pas de limite quotidienne.
+            <strong>Consommation :</strong> les crédits sont comptés selon la taille et la
+            complexité de chaque demande : une question rapide coûte très peu, une analyse de
+            document ou la construction d’une page coûte plus. Il n’y a pas de limite quotidienne.
           </li>
           <li>
             Les crédits servent uniquement au service. Ils n’ont pas de valeur monétaire et ne sont

@@ -31,7 +31,7 @@ const TXT = {
     alreadyCode: "J’ai déjà un code CONNECT",
     accountTitle: "Mon compte.",
     accountSub:
-      "120 crédits à l’ouverture · +25 par filleul vérifié (4 max) · +35 par identité liée (Pro)",
+      "200 crédits à l’ouverture · +25 par filleul vérifié (4 max) · +35 par identité liée (Pro)",
     planEyebrow: "Ton plan",
     planFeatures: "Ce qui est activé",
     planCta: "Passer à un plan supérieur ou recharger",
@@ -39,9 +39,9 @@ const TXT = {
     buyPack: "Recharger 100 crédits",
     firstMonth: "le 1er mois",
     monthly: "/ mois",
-    freeNote: "120 crédits offerts + 4 invitations max = 220 crédits offerts au maximum.",
+    freeNote: "200 crédits offerts + 4 invitations max = 300 crédits offerts au maximum.",
     credits: "Crédits",
-    tokens: "Tokens consommés",
+    planLabel: "Plan",
     exchanges: "Échanges",
     sessionCode: "Ton code de session",
     refWhatsApp: "Ref WhatsApp :",
@@ -101,7 +101,7 @@ const TXT = {
     alreadyCode: "عندي كود CONNECT من قبل",
     accountTitle: "حسابك.",
     accountSub:
-      "120 نقطة في البداية · +25 لكل صديق مفعّل (4 كحد أقصى) · +35 لكل هوية مربوطة (Pro)",
+      "200 نقطة في البداية · +25 لكل صديق مفعّل (4 كحد أقصى) · +35 لكل هوية مربوطة (Pro)",
     planEyebrow: "باقتك",
     planFeatures: "شنوة مفعّل",
     planCta: "بدّل لباقة أعلى ولا اشحن نقاط",
@@ -109,9 +109,9 @@ const TXT = {
     buyPack: "اشحن 100 نقطة",
     firstMonth: "الشهر الأول",
     monthly: "/ شهر",
-    freeNote: "120 نقطة مجانية + 4 دعوات كحد أقصى = 220 نقطة مجانية كأقصى حد.",
+    freeNote: "200 نقطة مجانية + 4 دعوات كحد أقصى = 300 نقطة مجانية كأقصى حد.",
     credits: "النقاط",
-    tokens: "التوكن المستهلك",
+    planLabel: "الباقة",
     exchanges: "المحادثات",
     sessionCode: "كود الجلسة متاعك",
     refWhatsApp: "المرجع في واتساب:",
@@ -463,10 +463,8 @@ export function AccountDashboard({
                   </p>
                 </Card>
                 <Card className="bg-[var(--card)]">
-                  <Eyebrow>{t.tokens}</Eyebrow>
-                  <p className="lab-display mt-2 text-4xl font-extrabold">
-                    {amount.format(summary.account.tokensUsed)}
-                  </p>
+                  <Eyebrow>{t.planLabel}</Eyebrow>
+                  <p className="lab-display mt-2 text-4xl font-extrabold">{planDef.name}</p>
                 </Card>
                 <Card className="bg-[var(--card)]">
                   <Eyebrow>{t.exchanges}</Eyebrow>

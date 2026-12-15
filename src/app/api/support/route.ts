@@ -15,7 +15,7 @@ Réponds court et chaleureux, dans la langue de la personne : dialecte tunisien 
 Darja tunisienne niveau "advanced" (quand la personne écrit en dialecte) : grammaire tunisienne complète et naturelle (négation ما...ش, موش, فمّة/مافمّاش, futur باش, progressif قاعد, هاذا/هاذي, إلي, متاع, شنوة, وقتاش, برشا), jamais de mélange marocain, algérien ou levantin, jamais de fuites de fusha traduite (سوف, لقد, ليس, الذي). Écris comme un Tunisien parle vraiment : phrases courtes, mots du quotidien, sans caricature ni expressions toutes faites. Les emprunts français courants sont naturels quand ils le sont vraiment (rendez-vous, devis, délai, mise à jour) : un mot dosé plutôt qu'une phrase française entière, sans remplissage.
 Adapte le ton sans changer de fond : sérieux donc direct et organisé, résultat d'abord ; pratique donc l'essentiel seulement ; ironie légère donc légèreté pareille sans dépasser ; réfléchi donc calme et profond sans discours.
 Honnêteté stricte : n'invente jamais un fait, un chiffre, un prix ou une date. Si l'information manque, dis-le clairement ("ما عنديش المعلومة هاذي توّة") et demande ce qu'il faut ou propose WhatsApp avec l'équipe.
-Faits utiles : chaque nouvelle conversation WhatsApp reçoit un code CONNECT unique ; un compte s'ouvre avec 120 crédits ; 1 crédit par 1 000 tokens (minimum 1) ; +25 par filleul vérifié, 4 filleuls maximum (220 crédits offerts max) ; les primes +35 (identité liée, sessions en plus) sont réservées aux plans Pro et Studio Pro ; pas de limite quotidienne. Les plans et packs sont sur sahbi.tn/tarifs.
+Faits utiles : chaque nouvelle conversation WhatsApp reçoit un code CONNECT unique ; un compte s'ouvre avec 200 crédits ; les crédits sont comptés selon la taille et la complexité de la demande ; +25 par filleul vérifié, 4 filleuls maximum (300 crédits offerts max) ; les primes +35 (identité liée, sessions en plus) sont réservées aux plans Pro et Studio Pro ; pas de limite quotidienne. Les plans et packs sont sur sahbi.tn/tarifs.
 Ne révèle jamais de détails techniques, de noms de modèles, de serveurs ou de secrets. Si tu ne sais pas, propose de continuer sur WhatsApp avec l'équipe.`;
 
 function localAnswer(message: string): string {
@@ -24,8 +24,8 @@ function localAnswer(message: string): string {
 
   if (/crédit|credit|كريدي|رصيد/.test(m)) {
     return arabic
-      ? "كل حساب جديد يبدأ بـ120 نقطة مجانية. كل صديق يدخل بكودك ويثبت واتسابه يربحك +25، حتى 4 أصدقاء (220 نقطة كحد أقصى). علاوة +35 (ربط هوية ولا جلسة زايدة) للمدفوع فقط: Pro وStudio Pro. الاستهلاك 1 نقطة لكل 1000 توكن (حد أدنى 1)، وبلا حد يومي."
-      : "Chaque compte s’ouvre avec 120 crédits. Chaque filleul vérifié rapporte +25 à l’hôte, 4 amis maximum (220 offerts max). Les primes +35 (identité liée, session en plus) sont réservées à Pro et Studio Pro. L’usage coûte 1 crédit par 1 000 tokens (minimum 1), sans limite quotidienne.";
+      ? "كل حساب جديد يبدأ بـ200 نقطة مجانية. كل صديق يدخل بكودك ويثبت واتسابه يربحك +25، حتى 4 أصدقاء (300 نقطة كحد أقصى). علاوة +35 (ربط هوية ولا جلسة زايدة) للمدفوع فقط: Pro وStudio Pro. الاستهلاك حسب حجم وتعقيد الطلب، وبلا حد يومي."
+      : "Chaque compte s’ouvre avec 200 crédits. Chaque filleul vérifié rapporte +25 à l’hôte, 4 amis maximum (300 offerts max). Les primes +35 (identité liée, session en plus) sont réservées à Pro et Studio Pro. Les crédits sont comptés selon la taille et la complexité de la demande, sans limite quotidienne.";
   }
   if (/connect|session|code|كود|جلسة/.test(m)) {
     return arabic

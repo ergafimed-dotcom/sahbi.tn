@@ -20,9 +20,19 @@ import { getServerEnv } from "@/lib/env/server";
 import { generateReply } from "@/lib/gemini/client";
 
 import { groqChat } from "./groq";
-import { keysForTask, readKeyPool, type AiTask, type KeyPool } from "./keys";
+import {
+  OPENROUTER_FREE_ALIAS,
+  OPENROUTER_KEY_ALIAS,
+  keysForTask,
+  readKeyPool,
+  type AiTask,
+  type KeyPool,
+  type OpenRouterConfig,
+} from "./keys";
+import { GROQ_TASKS, OPENROUTER_TASKS, type ReasoningEffort } from "./model-matrix";
+import { openRouterChat } from "./openrouter";
 
-export type AiProvider = "gemini" | "groq";
+export type AiProvider = "gemini" | "groq" | "openrouter";
 
 /** What a call was served by: enough for logs and billing, never the key. */
 export interface AiTargetSummary {
@@ -42,7 +52,13 @@ interface AiTargetIdentity {
 
 export type AiTarget =
   | (AiTargetIdentity & { provider: "gemini"; model: GeminiModelId })
-  | (AiTargetIdentity & { provider: "groq"; model: string });
+  | (AiTargetIdentity & { provider: "groq"; model: string })
+  | (AiTargetIdentity & {
+      provider: "openrouter";
+      model: string;
+      /** Set when the model needs its hidden thinking capped. */
+      reasoningEffort?: ReasoningEffort;
+    });
 
 export interface AiAttempt {
   target: AiTargetSummary;
@@ -73,10 +89,59 @@ const TASK_MODELS: Record<AiTask, GeminiModelId> = {
   writing: GEMINI_MODELS.free,
   drafting: GEMINI_MODELS.free,
   complex: GEMINI_MODELS.free,
+  code: GEMINI_MODELS.free,
 };
 
-/** Tasks a text-only Groq model may serve (never voice, images or tools). */
-const GROQ_TASKS: ReadonlySet<AiTask> = new Set(["chat", "writing", "drafting", "complex"]);
+/**
+ * Provider preference per task:
+ *  - chat (speed)            -> Groq chain first, Gemini after;
+ *  - writing/drafting        -> Gemini first (quality, no code), Groq after;
+ *  - complex/code (deep)     -> OpenRouter free matrix, paid matrix, Gemini;
+ *  - vision/audio            -> Gemini only.
+ * Brain turns with native tools still filter to Gemini in the route: tool
+ * calling is not sent to a text-only provider.
+ */
+const TASK_PROVIDER_ORDER: Record<AiTask, readonly AiProvider[]> = {
+  vision: ["gemini"],
+  audio: ["gemini"],
+  chat: ["groq", "gemini"],
+  writing: ["gemini", "groq"],
+  drafting: ["gemini", "groq"],
+  complex: ["openrouter", "gemini", "groq"],
+  code: ["openrouter", "gemini"],
+};
+
+/**
+ * OpenRouter matrix: every free model is tried on every key (each model keeps
+ * its reasoning fix), then the paid models, then the chain moves on. The
+ * order is deliberate: a saturated free provider costs seconds, a paid call
+ * costs money, and Gemini is the last resort that still answers.
+ */
+function openRouterTargets(config: OpenRouterConfig, task: AiTask): AiTarget[] {
+  const baseUrl = config.baseUrl.replace(/\/+$/, "");
+  const free = config.freeModels.flatMap((entry) =>
+    config.apiKeys.map((apiKey) => ({
+      task,
+      provider: "openrouter" as const,
+      model: entry.id,
+      keyAlias: OPENROUTER_FREE_ALIAS,
+      apiKey,
+      baseUrl,
+      ...(entry.reasoningEffort ? { reasoningEffort: entry.reasoningEffort } : {}),
+    })),
+  );
+  const paid = config.paidModels.flatMap((model) =>
+    config.apiKeys.map((apiKey) => ({
+      task,
+      provider: "openrouter" as const,
+      model,
+      keyAlias: OPENROUTER_KEY_ALIAS,
+      apiKey,
+      baseUrl,
+    })),
+  );
+  return [...free, ...paid];
+}
 
 function summarize(target: AiTarget): AiTargetSummary {
   return {
@@ -87,14 +152,18 @@ function summarize(target: AiTarget): AiTargetSummary {
   };
 }
 
-/** Ordered targets for one task: role key first, then the pool, then Groq. */
+/**
+ * Ordered targets for one task: the task's provider preference first, with
+ * every provider's own fallbacks kept (role key, then pool, then the next
+ * provider).
+ */
 export function targetsFromPool(
   pool: KeyPool,
   task: AiTask,
   geminiBaseUrl: string,
 ): AiTarget[] {
   const baseUrl = geminiBaseUrl.replace(/\/+$/, "");
-  const targets: AiTarget[] = keysForTask(pool, task).map((key) => ({
+  const gemini: AiTarget[] = keysForTask(pool, task).map((key) => ({
     task,
     provider: "gemini",
     model: TASK_MODELS[task],
@@ -102,17 +171,29 @@ export function targetsFromPool(
     apiKey: key.value,
     baseUrl,
   }));
-  if (pool.groq && GROQ_TASKS.has(task)) {
-    targets.push({
-      task,
-      provider: "groq",
-      model: pool.groq.model,
-      keyAlias: pool.groq.alias,
-      apiKey: pool.groq.apiKey,
-      baseUrl: pool.groq.baseUrl,
-    });
-  }
-  return targets;
+
+  const groqConfig = pool.groq;
+  const groq: AiTarget[] =
+    groqConfig && GROQ_TASKS.has(task)
+      ? groqConfig.models.flatMap((model) =>
+          groqConfig.keys.map((key) => ({
+            task,
+            provider: "groq" as const,
+            model,
+            keyAlias: key.alias,
+            apiKey: key.value,
+            baseUrl: groqConfig.baseUrl,
+          })),
+        )
+      : [];
+
+  const openrouter: AiTarget[] =
+    pool.openrouter && OPENROUTER_TASKS.has(task)
+      ? openRouterTargets(pool.openrouter, task)
+      : [];
+
+  const groups: Record<AiProvider, AiTarget[]> = { gemini, groq, openrouter };
+  return TASK_PROVIDER_ORDER[task].flatMap((provider) => groups[provider]);
 }
 
 /** Targets for one task from the live environment. */
@@ -225,8 +306,8 @@ export async function generateTextWithFallback(
     async (target, budget) => {
       served = summarize(target);
       const timeoutMs = budget.timeoutMs ?? input.timeoutMs;
-      if (target.provider === "groq") {
-        const answer = await groqChat({
+      if (target.provider === "groq" || target.provider === "openrouter") {
+        const request = {
           apiKey: target.apiKey,
           baseUrl: target.baseUrl,
           model: target.model,
@@ -235,7 +316,16 @@ export async function generateTextWithFallback(
           userMessage: input.userMessage,
           timeoutMs,
           ...(input.maxOutputTokens ? { maxOutputTokens: input.maxOutputTokens } : {}),
-        });
+        };
+        const answer =
+          target.provider === "groq"
+            ? await groqChat(request)
+            : await openRouterChat({
+                ...request,
+                ...(target.reasoningEffort
+                  ? { reasoningEffort: target.reasoningEffort }
+                  : {}),
+              });
         return { text: answer.text, latencyMs: answer.latencyMs, usage: answer.usage };
       }
 

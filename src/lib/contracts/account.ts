@@ -5,7 +5,7 @@
  * WhatsApp. Credits are the unit shown to people; tokens are the real usage.
  */
 
-import { FREE_CREDIT_RULES, type AccountPlan } from "./plans";
+import { FREE_CREDIT_RULES, TOKENS_PER_CREDIT, type AccountPlan } from "./plans";
 
 export const SESSION_CODE_PREFIX = "CONNECT:";
 
@@ -20,8 +20,8 @@ export const CREDIT_RULES = {
   maxReferralRewards: FREE_CREDIT_RULES.maxReferralRewards,
   /** Free credits right after the welcome grant and the 4 referrals. */
   freeCreditCap: FREE_CREDIT_RULES.cap,
-  /** 1 credit per started 1 000 tokens. */
-  creditsPerThousandTokens: 1,
+  /** Internal basis: 1 credit = 2 500 tokens (never shown to users). */
+  tokensPerCredit: TOKENS_PER_CREDIT,
 } as const;
 
 export type CreditKind =
@@ -178,8 +178,5 @@ export function estimateTokens(text: string): number {
 }
 
 export function creditsForTokens(tokens: number): number {
-  return Math.max(
-    1,
-    Math.ceil((tokens / 1000) * CREDIT_RULES.creditsPerThousandTokens),
-  );
+  return Math.max(1, Math.ceil(tokens / CREDIT_RULES.tokensPerCredit));
 }

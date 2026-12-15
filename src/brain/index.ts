@@ -54,6 +54,8 @@ export interface BrainTurnResult {
   model: GeminiModelId;
   /** Every tool call actually dispatched, in order (audit/debug). */
   toolCalls: BrainToolCall[];
+  /** Names of the tools that answered with an error (learning signal). */
+  toolErrors: string[];
   approvals: Array<{ approvalId: string; summary: string }>;
   rounds: number;
   latencyMs: number;
@@ -88,6 +90,7 @@ export async function runBrainTurn(input: BrainTurnInput): Promise<BrainTurnResu
 
   const contents = buildContents(input.history, input.userMessage);
   const toolCalls: BrainToolCall[] = [];
+  const toolErrors: string[] = [];
   const approvals: Array<{ approvalId: string; summary: string }> = [];
   const usage = { promptTokens: 0, outputTokens: 0, totalTokens: 0 };
   let sawUsage = false;
@@ -117,6 +120,7 @@ export async function runBrainTurn(input: BrainTurnInput): Promise<BrainTurnResu
         text: turn.text.trim(),
         model: input.model,
         toolCalls,
+        toolErrors,
         approvals,
         rounds: round + 1,
         latencyMs: Date.now() - startedAt,
@@ -148,6 +152,7 @@ export async function runBrainTurn(input: BrainTurnInput): Promise<BrainTurnResu
       }
       const outcome = await input.executeTool({ name: call.name, args: call.args });
       toolCalls.push({ name: call.name, args: call.args });
+      if (outcome.isError) toolErrors.push(call.name);
       if (outcome.pendingApproval) approvals.push(outcome.pendingApproval);
       executed.push({ name: call.name, outcome });
     }
@@ -169,6 +174,7 @@ export async function runBrainTurn(input: BrainTurnInput): Promise<BrainTurnResu
     text: finalTurn.text.trim(),
     model: input.model,
     toolCalls,
+    toolErrors,
     approvals,
     rounds: maxRounds + 1,
     latencyMs: Date.now() - startedAt,

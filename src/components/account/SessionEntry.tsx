@@ -17,7 +17,7 @@ const TXT = {
   fr: {
     referralLabel: "Code d’invitation",
     referralHint:
-      "Recommandé : ton parrain gagne +25 crédits après vérification de ton WhatsApp (4 amis max), et tu démarres avec 120 crédits.",
+      "Recommandé : ton parrain gagne +25 crédits après vérification de ton WhatsApp (4 amis max), et tu démarres avec 200 crédits.",
     or: "ou",
     codeLabel: "Ton code de session",
     open: "Ouvrir →",
@@ -28,7 +28,7 @@ const TXT = {
   ar: {
     referralLabel: "كود الدعوة",
     referralHint:
-      "موصى بيه: صاحبك يربح +25 نقطة من بعد ما يثبّت واتسابك (4 أصدقاء كحد أقصى)، وأنت تبدأ بـ120 نقطة.",
+      "موصى بيه: صاحبك يربح +25 نقطة من بعد ما يثبّت واتسابك (4 أصدقاء كحد أقصى)، وأنت تبدأ بـ200 نقطة.",
     or: "ولا",
     codeLabel: "كود الجلسة متاعك",
     open: "افتح →",

@@ -145,7 +145,7 @@ function ProSoonDialog({
               Ça arrive bientôt.
             </p>
             <p className="mt-4 text-sm leading-relaxed text-[var(--fg)]/65">
-              Le paiement en ligne n’est pas encore ouvert. Sahbi t’offre 120 crédits à l’ouverture :
+              Le paiement en ligne n’est pas encore ouvert. Sahbi t’offre 200 crédits à l’ouverture :
               les packs et les plans Pro / Studio Pro sont détaillés sur la page Tarifs.
             </p>
             <p className="mt-3 text-xs leading-relaxed text-[var(--fg)]/50">
@@ -520,7 +520,7 @@ export function ConceptSticker({
                 <div className="mt-8 max-w-xl">
                   <ConnectModal whatsappNumber={data.whatsappNumber} />
                   <p className="mt-3 text-xs font-bold text-[var(--fg)]/55">
-                    Une nouvelle conversation = un nouveau code CONNECT = 120 crédits offerts.
+                    Une nouvelle conversation = un nouveau code CONNECT = 200 crédits offerts.
                   </p>
                   <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2">
                     <a
@@ -547,7 +547,7 @@ export function ConceptSticker({
                   </span>
                   <span className="inline-flex items-center gap-1.5">
                     <span className="h-2 w-2 rounded-full bg-[var(--accent)]" />
-                    120 crédits offerts à l’ouverture
+                    200 crédits offerts à l’ouverture
                   </span>
                 </p>
               </Reveal>

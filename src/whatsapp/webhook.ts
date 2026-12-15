@@ -89,6 +89,8 @@ export interface ReplySender {
     filename: string;
     caption?: string;
   }): Promise<void>;
+  /** Sends an on-demand voice reply (audio message) as real WhatsApp media. */
+  sendVoice?(input: { to: string; bytes: Uint8Array; mimeType: string }): Promise<void>;
   /** Blue double checks for the user's message. */
   markRead?(messageId: string): Promise<void>;
   /** Read receipt + "typing…" indicator (renewed every 20s while working). */
@@ -101,6 +103,15 @@ export interface ReplySender {
 export type ImageReply =
   | { kind: "image"; bytes: Uint8Array; mimeType: string; caption: string }
   | { kind: "text"; text: string };
+
+/**
+ * Outcome of the voice path: the audio to send, or a short notice when the
+ * person asked for voice but no audio could be produced (allowance finished,
+ * TTS not configured). Null from the dependency means "not a voice request".
+ */
+export type VoiceReplyDelivery =
+  | { clips: ReadonlyArray<{ bytes: Uint8Array; mimeType: string }> }
+  | { notice: string };
 
 export interface WebhookTimers {
   setInterval(callback: () => void, ms: number): unknown;
@@ -193,6 +204,27 @@ export interface WebhookDeps {
     userText: string;
     answer: string;
   }): Promise<void>;
+  /**
+   * On-demand voice reply. Called only when a spoken answer can be delivered
+   * (sender supports audio) and after the brain produced its answer; the
+   * implementation decides from `sourceText` whether the person asked for
+   * voice explicitly. Returns null for an ordinary message, the audio when it
+   * is ready, or a short notice when voice was asked but is unavailable
+   * (allowance finished, no TTS provider). A throw is logged and the answer
+   * is sent as text.
+   */
+  voiceReply?(input: {
+    phone: string;
+    /** The final answer, already stripped of closing pressure. */
+    text: string;
+    /** The inbound message: explicit-request detection reads this. */
+    sourceText: string;
+  }): Promise<VoiceReplyDelivery | null>;
+  /**
+   * Best-effort persistence of a delivered voice answer (audio has no Meta
+   * text id), so the next turn still sees what was answered.
+   */
+  recordVoiceReply?(input: { phone: string; text: string }): Promise<void>;
   /**
    * The single brain: unified context + native tool calling. Null/empty means
    * "nothing to answer", a throw is answered honestly (never silently falls
@@ -372,6 +404,63 @@ export async function handleMetaWebhook(
     } catch (error) {
       logger.warn(event, { error: error instanceof Error ? error.message : String(error) });
     }
+  }
+
+  /**
+   * Delivers an on-demand voice answer. Best effort end to end: when voice is
+   * not wired, not requested, out of allowance or a send fails, this returns
+   * `{ delivered: false }` (plus a notice when the person explicitly asked
+   * for voice) and the caller still sends the answer as text, so the person
+   * is never left without a reply. Synthesis refunds its own reservation on
+   * failure, so nothing is charged for audio that was not produced.
+   */
+  async function deliverVoiceReply(input: {
+    phone: string;
+    messageId: string;
+    answer: string;
+    sourceText: string;
+  }): Promise<{ delivered: boolean; notice?: string }> {
+    const { phone, messageId, answer, sourceText } = input;
+    const sendVoice = deps.sender.sendVoice;
+    if (!deps.voiceReply || !sendVoice) return { delivered: false };
+
+    let delivery: VoiceReplyDelivery | null;
+    try {
+      delivery = await deps.voiceReply({ phone, text: answer, sourceText });
+    } catch (error) {
+      logger.warn("whatsapp.voice_reply_failed", {
+        message_id: messageId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return { delivered: false };
+    }
+    if (!delivery) return { delivered: false };
+    if ("notice" in delivery) return { delivered: false, notice: delivery.notice };
+    if (delivery.clips.length === 0) return { delivered: false };
+
+    try {
+      for (const clip of delivery.clips) {
+        await sendVoice({ to: phone, bytes: clip.bytes, mimeType: clip.mimeType });
+      }
+    } catch (error) {
+      logger.error("whatsapp.voice_send_failed", {
+        message_id: messageId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return { delivered: false };
+    }
+
+    if (deps.recordVoiceReply) {
+      await bestEffort(
+        () => deps.recordVoiceReply!({ phone, text: answer }),
+        "whatsapp.voice_record_failed",
+      );
+    }
+    logger.info("whatsapp.voice_reply_sent", {
+      message_id: messageId,
+      clips: delivery.clips.length,
+    });
+    return { delivered: true };
   }
 
   async function processMessage(
@@ -714,7 +803,24 @@ export async function handleMetaWebhook(
             messageId: message.messageId,
           });
           if (reply && reply.trim().length > 0) {
-            await deps.sender.send({ to: phone, text: stripClosingPressure(reply) });
+            const answer = stripClosingPressure(reply);
+            // Voice only when explicitly requested; otherwise (or on any voice
+            // failure) the answer leaves as text. A notice is appended when
+            // the person asked for voice and none could be produced.
+            const voice = await deliverVoiceReply({
+              phone,
+              messageId: message.messageId,
+              answer,
+              sourceText: plainText,
+            });
+            if (voice.delivered) {
+              await deps.inbound.finish(eventId, "done");
+              return;
+            }
+            await deps.sender.send({
+              to: phone,
+              text: voice.notice ? `${answer}\n\n${voice.notice}` : answer,
+            });
             await deps.inbound.finish(eventId, "done");
             logger.info("whatsapp.brain_processed", { message_id: message.messageId });
             return;

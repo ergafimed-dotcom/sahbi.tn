@@ -24,6 +24,7 @@ import { botConfigNumber, botConfigStrings, getBotConfig } from "@/lib/config/bo
 import { SERVER_ENV } from "@/lib/contracts/env";
 import { getServerEnv } from "@/lib/env/server";
 import { logger } from "@/lib/logger";
+import { runLearningTick, type LearningTickResult } from "@/lib/learning";
 import { getSupabaseAdmin } from "@/lib/supabase/client";
 import { purgeDueDeletions } from "@/lib/privacy/deletion";
 import { sendMetaText } from "@/whatsapp";
@@ -77,6 +78,18 @@ export async function GET(request: Request): Promise<Response> {
     });
     return { scanned: 0, removed: 0 };
   });
+
+  // Self-learning backbone (migration 0031). Off unless
+  // SAHBI_LEARNING_ENABLED=true; a failure here never blocks the other jobs.
+  let learning: LearningTickResult | { failed: true };
+  try {
+    learning = await runLearningTick();
+  } catch (error) {
+    logger.error("jobs.learning_failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    learning = { failed: true };
+  }
 
   const accessToken = env[SERVER_ENV.whatsappAccessToken];
   const phoneNumberId = env[SERVER_ENV.whatsappPhoneNumberId];
@@ -198,6 +211,7 @@ export async function GET(request: Request): Promise<Response> {
     retention,
     plansExpired,
     initiatives: initiativeSummary,
+    learning,
   });
   return Response.json({
     ...summary,
@@ -205,5 +219,6 @@ export async function GET(request: Request): Promise<Response> {
     retention,
     plansExpired,
     initiatives: initiativeSummary,
+    learning,
   });
 }

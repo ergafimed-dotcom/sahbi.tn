@@ -55,7 +55,7 @@ describe("plan policy", () => {
     expect(fillTemplate("{unknown}", {})).toBe("{unknown}");
   });
 
-  it("keeps the free credit math at exactly 220", () => {
+  it("keeps the free credit math at exactly 300", () => {
     expect(
       FREE_CREDIT_RULES.welcome +
         FREE_CREDIT_RULES.referral * FREE_CREDIT_RULES.maxReferralRewards,

@@ -9,6 +9,7 @@ export {
   sendMetaReaction,
   sendMetaText,
   sendMetaTypingIndicator,
+  sendMetaVoice,
   uploadMetaMedia,
   verifyMetaSignature,
 } from "./meta";
@@ -20,6 +21,7 @@ export {
   type InboundStore,
   type MediaPipeline,
   type ReplySender,
+  type VoiceReplyDelivery,
   type WebhookDeps,
   type WebhookLogger,
 } from "./webhook";

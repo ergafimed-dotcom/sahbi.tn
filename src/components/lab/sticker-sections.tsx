@@ -90,7 +90,7 @@ const ROWS: readonly CompareRow[] = [
   },
   {
     label: "Tarif",
-    sahbi: "Gratuit · 120 crédits",
+    sahbi: "Gratuit · 200 crédits",
     instinct: "Payant",
     muse: "Payant",
     hyv: "Sur invitation",
@@ -155,7 +155,7 @@ function cell(value: string): string {
     value === "Native" ||
     value === "WhatsApp" ||
     value === "Aucun" ||
-    value === "Gratuit · 120 crédits"
+    value === "Gratuit · 200 crédits"
   ) {
     return "font-black";
   }
@@ -251,7 +251,7 @@ export function ComparisonSection() {
           <p className="mt-4 max-w-3xl text-xs leading-relaxed text-[var(--fg)]/50">
             Comparaison indicative, décembre 2026. Sources publiques : instinct.com, muse.ai /
             ai.meta.com et hyv.me. « Non documenté » veut dire que l’information n’est pas publiée
-            clairement, pas qu’elle est absente. Sahbi offre 120 crédits à l’ouverture, puis 25
+            clairement, pas qu’elle est absente. Sahbi offre 200 crédits à l’ouverture, puis 25
             crédits par ami vérifié (4 amis maximum).
           </p>
         </Reveal>

@@ -13,10 +13,35 @@ export const SERVER_ENV = {
   /** Task-to-key mapping: `vision=2,audio=3,chat=1,...` (1-based pool index). */
   geminiKeyRoles: "GEMINI_KEY_ROLES",
   geminiBaseUrl: "GEMINI_BASE_URL",
-  /** Optional Groq text path (enabled only when both key and model are set). */
+  /** Optional Groq text path (key list + models; comma-separated keys fall back). */
   groqApiKey: "GROQ_API_KEY",
   groqBaseUrl: "GROQ_BASE_URL",
+  /** Single Groq model (legacy); GROQ_MODELS wins when both are set. */
   groqModel: "GROQ_MODEL",
+  /** Ordered Groq model matrix, comma separated (fast chat chain). */
+  groqModels: "GROQ_MODELS",
+  /** OpenRouter text path for long/code/research tasks (key list + models). */
+  openrouterApiKey: "OPENROUTER_API_KEY",
+  openrouterBaseUrl: "OPENROUTER_BASE_URL",
+  /** Regular OpenRouter model (paid or BYOK), used after the free matrix. */
+  openrouterModel: "OPENROUTER_MODEL",
+  /** Ordered paid OpenRouter models (comma separated); empty = free only. */
+  openrouterModels: "OPENROUTER_MODELS",
+  /** OpenRouter `:free` model tried first; empty disables the free route. */
+  openrouterFreeModel: "OPENROUTER_FREE_MODEL",
+  /** Ordered free OpenRouter matrix, comma separated (wins over the single var). */
+  openrouterFreeModels: "OPENROUTER_FREE_MODELS",
+  /**
+   * Azure Speech (ar-TN) for on-demand voice replies. Both accept a
+   * comma-separated list: one region serves every key, or regions pair with
+   * keys by position.
+   */
+  azureSpeechKey: "AZURE_SPEECH_KEY",
+  azureSpeechRegion: "AZURE_SPEECH_REGION",
+  azureSpeechVoice: "AZURE_SPEECH_VOICE",
+  /** Optional Edge-TTS HTTP gateway(s), comma separated (fallback synthesizers). */
+  edgeTtsEndpoint: "EDGE_TTS_ENDPOINT",
+  edgeTtsVoice: "EDGE_TTS_VOICE",
   /** Bearer secret that protects the Sahbi MCP endpoint (/api/mcp). */
   sahbiMcpSecret: "SAHBI_MCP_SECRET",
   /** Local OpenBot automation API (only when Local scripts is enabled). */
@@ -61,6 +86,17 @@ export const SERVER_ENV = {
   paymeeWebhookSecret: "PAYMEE_WEBHOOK_SECRET",
   stripeSecretKey: "STRIPE_SECRET_KEY",
   stripeWebhookSecret: "STRIPE_WEBHOOK_SECRET",
+  /**
+   * Self-learning backbone (migration 0031). Off by default so a deploy without
+   * the migration never breaks a turn; turn it on after applying the SQL.
+   */
+  sahbiLearningEnabled: "SAHBI_LEARNING_ENABLED",
+  /** How long a built compass is reused before a fresh read (seconds). */
+  learningCompassTtlSeconds: "LEARNING_COMPASS_TTL_SECONDS",
+  /** Cap of signals examined per learning tick. */
+  learningMaxSignals: "LEARNING_MAX_SIGNALS",
+  /** Embedding model id; empty keeps V1 on deterministic Jaccard only. */
+  learningEmbedModel: "LEARNING_EMBED_MODEL",
 } as const;
 
 export const PUBLIC_ENV = {
@@ -75,6 +111,9 @@ export const PUBLIC_ENV = {
 export const ENV_DEFAULTS = {
   geminiBaseUrl: "https://generativelanguage.googleapis.com/v1beta",
   groqBaseUrl: "https://api.groq.com/openai/v1",
+  openrouterBaseUrl: "https://openrouter.ai/api/v1",
+  azureSpeechVoice: "ar-TN-HediNeural",
+  edgeTtsVoice: "ar-TN-HediNeural",
   whatsappApiVersion: "v25.0",
   siteUrl: "http://localhost:3000",
 } as const;

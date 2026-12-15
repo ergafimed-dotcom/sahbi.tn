@@ -31,16 +31,19 @@ export interface PlanDefinition {
 }
 
 /**
- * Free-plan credit rules. They mirror supabase/migrations/0022:
- * 120 welcome credits + 25 per qualified friend, capped at 4 friends
- * (120 + 4 * 25 = 220).
+ * Free-plan credit rules. They mirror supabase/migrations/0022/0029:
+ * 200 welcome credits + 25 per qualified friend, capped at 4 friends
+ * (200 + 4 * 25 = 300).
  */
 export const FREE_CREDIT_RULES = {
-  welcome: 120,
+  welcome: 200,
   referral: 25,
   maxReferralRewards: 4,
-  cap: 220,
+  cap: 300,
 } as const;
+
+/** Internal cost basis: one credit is 2 500 tokens (never shown to users). */
+export const TOKENS_PER_CREDIT = 2500;
 
 /** Paid-plan bonus for linking an identity or an extra session code. */
 export const PAID_ADD_ACCOUNT_CREDITS = 35;
@@ -59,22 +62,22 @@ export const PLAN_DEFINITIONS: Record<AccountPlan, PlanDefinition> = {
     price: null,
     features: {
       fr: [
-        "120 crédits offerts à l’ouverture",
+        "200 crédits offerts à l’ouverture",
         "Chat en dialecte tunisien, français, arabe et anglais",
         "Lecture des images, documents, fichiers et vocaux",
         "Images standard (HD réservée à Pro)",
         "Tâches, rappels, notes et aide rapide",
         "Pages interactives (dashboard, jeu, simulation)",
-        "1 ami = 25 crédits, jusqu’à 4 amis (220 max)",
+        "1 ami = 25 crédits, jusqu’à 4 amis (300 max)",
       ],
       ar: [
-        "120 نقطة مجانية في البداية",
+        "200 نقطة مجانية في البداية",
         "محادثة بالدارجة التونسية، الفرنسية، العربية والإنجليزية",
         "قراءة الصور والوثائق والملفات والرسائل الصوتية",
         "صور عادية (HD للباقات المدفوعة)",
         "مهام، تذكيرات، ملاحظات ومساعدة سريعة",
         "صفحات تفاعلية (dashboard، لعبة، محاكاة)",
-        "1 صديق = 25 نقطة، حتى 4 أصدقاء (220 كحد أقصى)",
+        "1 صديق = 25 نقطة، حتى 4 أصدقاء (300 كحد أقصى)",
       ],
     },
   },

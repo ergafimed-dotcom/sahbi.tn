@@ -118,6 +118,7 @@ function createDeps(overrides: Partial<WebhookDeps> = {}) {
   const sent: Array<{ to: string; text: string }> = [];
   const reads: string[] = [];
   const typingCalls: string[] = [];
+  const voices: Array<{ to: string; bytes: Uint8Array; mimeType: string }> = [];
 
   const deps: WebhookDeps = {
     verifyToken: "verify",
@@ -146,6 +147,9 @@ function createDeps(overrides: Partial<WebhookDeps> = {}) {
       async send(message) {
         sent.push(message);
       },
+      async sendVoice(message) {
+        voices.push(message);
+      },
       async markRead(id) {
         reads.push(id);
       },
@@ -158,7 +162,7 @@ function createDeps(overrides: Partial<WebhookDeps> = {}) {
     ...overrides,
   };
 
-  return { deps, claimed, finished, agentCalls, sent, reads, typingCalls };
+  return { deps, claimed, finished, agentCalls, sent, voices, reads, typingCalls };
 }
 
 describe("Meta webhook core", () => {
@@ -868,5 +872,133 @@ describe("Meta webhook core", () => {
       expect.objectContaining({ text: "بعثو" }),
     );
     expect(sent[0]?.text).toBe("✅ تنفّذت");
+  });
+});
+
+describe("on-demand voice replies", () => {
+  const answer = "باهي، نمشي توة ونكلمك بعد.";
+
+  it("speaks the answer when the person asked for voice explicitly", async () => {
+    const voiceReply = vi.fn(async () => ({
+      clips: [
+        { bytes: new Uint8Array([1, 2, 3]), mimeType: "audio/mpeg" },
+        { bytes: new Uint8Array([4, 5]), mimeType: "audio/mpeg" },
+      ],
+    }));
+    const recordVoiceReply = vi.fn(async () => {});
+    const brainReply = vi.fn(async () => answer);
+    const { deps, sent, voices, finished } = createDeps({
+      brainReply,
+      voiceReply,
+      recordVoiceReply,
+    });
+
+    await handleMetaWebhook(
+      signedRequest(payload("wamid.voice1", "أجبني بصوتك")),
+      deps,
+    );
+
+    expect(voiceReply).toHaveBeenCalledWith({
+      phone: "+21628287799",
+      text: answer,
+      sourceText: "أجبني بصوتك",
+    });
+    expect(voices.map((voice) => voice.mimeType)).toEqual(["audio/mpeg", "audio/mpeg"]);
+    // The audio replaces the text answer, but the turn is logged either way.
+    expect(sent).toHaveLength(0);
+    expect(recordVoiceReply).toHaveBeenCalledWith({
+      phone: "+21628287799",
+      text: answer,
+    });
+    expect(finished).toEqual([{ id: "wa:wamid.voice1", status: "done" }]);
+  });
+
+  it("keeps the text answer when voice is not requested", async () => {
+    const voiceReply = vi.fn(async () => null);
+    const brainReply = vi.fn(async () => answer);
+    const { deps, sent, voices } = createDeps({ brainReply, voiceReply });
+
+    await handleMetaWebhook(signedRequest(payload("wamid.voice2", "شنوة نعمل توة؟")), deps);
+
+    expect(voiceReply).toHaveBeenCalledWith({
+      phone: "+21628287799",
+      text: answer,
+      sourceText: "شنوة نعمل توة؟",
+    });
+    expect(voices).toHaveLength(0);
+    expect(sent).toEqual([{ to: "+21628287799", text: answer }]);
+  });
+
+  it("explains the missing voice and still sends the answer as text", async () => {
+    const notice = "الصوت موش متوفّر توّة، نجاوبك كتابة.";
+    const brainReply = vi.fn(async () => answer);
+    const { deps, sent, voices } = createDeps({
+      brainReply,
+      voiceReply: async () => ({ notice }),
+    });
+
+    await handleMetaWebhook(
+      signedRequest(payload("wamid.voice3", "جاوبني بصوتك")),
+      deps,
+    );
+
+    expect(voices).toHaveLength(0);
+    expect(sent).toEqual([{ to: "+21628287799", text: `${answer}\n\n${notice}` }]);
+  });
+
+  it("never loses the answer when synthesis throws", async () => {
+    const brainReply = vi.fn(async () => answer);
+    const { deps, sent, finished } = createDeps({
+      brainReply,
+      voiceReply: async () => {
+        throw new Error("tts down");
+      },
+    });
+
+    await handleMetaWebhook(
+      signedRequest(payload("wamid.voice4", "أجبني بصوتك")),
+      deps,
+    );
+
+    expect(sent).toEqual([{ to: "+21628287799", text: answer }]);
+    expect(finished).toEqual([{ id: "wa:wamid.voice4", status: "done" }]);
+  });
+
+  it("falls back to text when the audio upload fails", async () => {
+    const brainReply = vi.fn(async () => answer);
+    const { deps, sent } = createDeps({
+      brainReply,
+      voiceReply: async () => ({
+        clips: [{ bytes: new Uint8Array([9]), mimeType: "audio/mpeg" }],
+      }),
+    });
+    deps.sender.sendVoice = async () => {
+      throw new Error("upload failed");
+    };
+
+    await handleMetaWebhook(
+      signedRequest(payload("wamid.voice5", "أجبني بصوتك")),
+      deps,
+    );
+
+    expect(sent).toEqual([{ to: "+21628287799", text: answer }]);
+  });
+
+  it("skips voice entirely when the sender cannot deliver audio", async () => {
+    const voiceReply = vi.fn(async () => ({
+      clips: [{ bytes: new Uint8Array([1]), mimeType: "audio/mpeg" }],
+    }));
+    const brainReply = vi.fn(async () => answer);
+    const { deps, sent, voices } = createDeps({ brainReply, voiceReply });
+    deps.sender.sendVoice = undefined;
+
+    await handleMetaWebhook(
+      signedRequest(payload("wamid.voice6", "أجبني بصوتك")),
+      deps,
+    );
+
+    expect(voiceReply).not.toHaveBeenCalled();
+    expect(voices).toHaveLength(0);
+    expect(sent).toEqual([{ to: "+21628287799", text: answer }]);
   });
 });

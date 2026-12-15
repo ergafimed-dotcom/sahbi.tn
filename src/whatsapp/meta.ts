@@ -313,6 +313,23 @@ export async function sendMetaDocument(
   );
 }
 
+/** Sends an audio message (voice reply) by uploaded media id. */
+export async function sendMetaVoice(
+  input: { to: string; mediaId: string },
+  config: MetaSendConfig,
+): Promise<void> {
+  await postMeta(
+    {
+      messaging_product: "whatsapp",
+      recipient_type: "individual",
+      to: input.to,
+      type: "audio",
+      audio: { id: input.mediaId },
+    },
+    config,
+  );
+}
+
 /** Reacts to one inbound message (a lightweight "I got it" hint). */
 export async function sendMetaReaction(
   input: { to: string; messageId: string; emoji: string },
