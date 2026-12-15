@@ -1,0 +1,15 @@
+# Sahbi durable-job tick: Cron Trigger every 5 minutes.
+# Calls GET /api/jobs/run on the Vercel app with a Bearer secret.
+name = "sahbi-jobs-tick"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = false
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+[vars]
+JOBS_TICK_URL = "https://sahbi.tn/api/jobs/run"
+
+# JOBS_TICK_SECRET is set with `wrangler secret put`, never in this file.
+# Its value must equal CRON_SECRET (or SAHBI_MCP_SECRET) on the Vercel project.
