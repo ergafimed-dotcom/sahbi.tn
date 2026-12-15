@@ -343,6 +343,17 @@ export async function POST(request: Request): Promise<Response> {
           return `✅ رقمك مربوط من قبل بحساب Sahbi${mine?.referral_code ? `، وكود الإحالة متاعك: ${mine.referral_code}` : ""}. ما تحتاجش كود جديد 😎`;
         }
 
+        // Hosting quota (invite_tree): once a code hosted its 4 children,
+        // code_father_new is FALSE and it can never host again.
+        const { data: treeRow } = await admin
+          .from("invite_tree")
+          .select("code_father_new")
+          .eq("code", code)
+          .maybeSingle();
+        if ((treeRow as { code_father_new?: boolean } | null)?.code_father_new === false) {
+          return "⚠️ Hatha el code kmel 7assito (4 abna) w ma ynajemch yestadhef abna jdod. Estakhej code jdid men www.sahbi.tn 😎";
+        }
+
         let inviterId: string | null = null;
         const { data: byReferral } = await admin
           .from("accounts")
