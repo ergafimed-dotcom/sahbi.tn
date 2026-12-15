@@ -11,3 +11,37 @@ export {
 export { trimMessagesPerUser, MESSAGES_RETENTION_KEEP } from "./retention";
 export { createSupabaseJobStore } from "./supabase-store";
 export { createTaskWithReminder, type CreateTaskInput, type CreatedTask } from "./tasks";
+export {
+  composeCheckIn,
+  createFollowUpExecutor,
+  estimateNextDelayMs,
+  FOLLOW_UP_FIRST_DELAY_MS,
+  FOLLOW_UP_MAX_CYCLES,
+  FOLLOW_UP_QUICK_DELAY_MS,
+  FOLLOW_UP_NORMAL_DELAY_MS,
+  FOLLOW_UP_SLOW_DELAY_MS,
+  type FollowUpContext,
+  type FollowUpProgress,
+  type FollowUpTarget,
+  type FollowUpTargetState,
+} from "./follow-up";
+export {
+  cancelFollowUpJobs,
+  createFollowUpScheduleNext,
+  FOLLOW_UP_MAX_TICK_MINUTES,
+  FOLLOW_UP_TICK_ENV,
+  followUpTickMinutes,
+  scheduleFollowUp,
+  type FollowUpJobInsert,
+  type ScheduleFollowUpDeps,
+  type ScheduleFollowUpInput,
+  type ScheduleFollowUpResult,
+} from "./follow-up-queue";
+export {
+  createFollowUpTargetReader,
+  mapCommitmentRow,
+  mapJobRow,
+  type FollowUpCommitmentRowState,
+  type FollowUpJobRowState,
+  type FollowUpTargetSource,
+} from "./follow-up-store";

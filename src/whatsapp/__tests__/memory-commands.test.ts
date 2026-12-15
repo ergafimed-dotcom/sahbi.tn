@@ -69,6 +69,29 @@ describe("parseMemoryCommand", () => {
     });
   });
 
+  it("recognises an explicit follow-up request on a task", () => {
+    expect(parseMemoryCommand("تابع المهمة 2")).toEqual({
+      kind: "task",
+      action: "follow",
+      index: 2,
+      minutes: null,
+    });
+    expect(parseMemoryCommand("رجعلي بالنتيجة")).toEqual({
+      kind: "task",
+      action: "follow",
+      index: null,
+      minutes: null,
+    });
+    expect(parseMemoryCommand("follow up on the task")).toEqual({
+      kind: "task",
+      action: "follow",
+      index: null,
+      minutes: null,
+    });
+    // No task context: plain conversation is never hijacked.
+    expect(parseMemoryCommand("راني نتابع الأخبار")).toBeNull();
+  });
+
   it("recognises the two deletion flows and their confirmations", () => {
     expect(parseMemoryCommand("احذف حسابي")).toEqual({ kind: "account_delete_request" });
     expect(parseMemoryCommand("أريد حذف الحساب")).toEqual({ kind: "account_delete_request" });

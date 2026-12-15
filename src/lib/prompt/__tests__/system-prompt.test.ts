@@ -80,4 +80,11 @@ describe("buildSystemPrompt", () => {
     expect(prompt).toContain("ما تكتبش رابط صفحة من عندك");
     expect(prompt).toContain("my.sahbi.tn");
   });
+
+  it("forbids promising a follow-up that cannot be scheduled", () => {
+    const prompt = buildSystemPrompt({ now: new Date("2026-12-12T09:05:00.000Z") });
+    expect(prompt).toContain("ما توعدش بمتابعة");
+    expect(prompt).toContain("نرجعلك بعد 5 دقائق");
+    expect(prompt).toContain("ما تنجمش تتفقّد وحدك");
+  });
 });

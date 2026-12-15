@@ -14,6 +14,7 @@ import {
   uploadMetaMedia,
   verifyMetaSignature,
 } from "@/whatsapp/meta";
+import { chunkPauseMs } from "@/whatsapp/rhythm";
 
 function signature(body: string, secret: string): string {
   return `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
@@ -176,7 +177,7 @@ describe("Meta sending", () => {
     const text = "هذه جملة قصيرة. ".repeat(400);
 
     await sendMetaText(
-      { to: "+21628287799", text, pauseMs: 350 },
+      { to: "+21628287799", text, pauseMs: chunkPauseMs },
       {
         accessToken: "t",
         phoneNumberId: "123",
@@ -199,7 +200,126 @@ describe("Meta sending", () => {
       // Sentence-end cuts, never mid-word.
       expect(body.endsWith(" ") || body.endsWith(".")).toBe(true);
     }
-    expect(sleeps).toEqual(Array(bodies.length - 1).fill(350));
+    expect(sleeps).toEqual(
+      Array.from({ length: bodies.length - 1 }, (_, index) => chunkPauseMs(index + 1)),
+    );
+    // The gradient really grows before it caps.
+    expect(sleeps[0]).toBe(900);
+    if (sleeps.length > 1) expect(sleeps[1]).toBe(1_050);
+    for (const pause of sleeps) expect(pause).toBeLessThanOrEqual(1_400);
+  });
+
+  it("renews the typing indicator between batches when the inbound id is known", async () => {
+    const fetchImpl = vi.fn(async () => new Response("{}", { status: 200 }));
+    const sleeps: number[] = [];
+    const text = "هذه جملة قصيرة. ".repeat(400);
+
+    await sendMetaText(
+      { to: "+21628287799", text, pauseMs: chunkPauseMs, messageId: "wamid.in" },
+      {
+        accessToken: "t",
+        phoneNumberId: "123",
+        apiVersion: "v21.0",
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+        sleep: async (ms) => {
+          sleeps.push(ms);
+        },
+      },
+    );
+
+    const payloads = fetchImpl.mock.calls.map((call) =>
+      JSON.parse(String(((call as unknown[])[1] as RequestInit).body)),
+    ) as Array<Record<string, unknown>>;
+    const typing = payloads.filter((payload) => payload.status === "read");
+    const texts = payloads.filter((payload) => payload.status !== "read");
+
+    expect(texts.length).toBeGreaterThan(1);
+    expect(typing).toHaveLength(texts.length - 1);
+    expect(typing[0]).toEqual({
+      messaging_product: "whatsapp",
+      status: "read",
+      message_id: "wamid.in",
+      typing_indicator: { type: "text" },
+    });
+    expect(sleeps).toEqual(
+      Array.from({ length: texts.length - 1 }, (_, index) => chunkPauseMs(index + 1)),
+    );
+  });
+
+  it("never sends a typing indicator without an inbound id", async () => {
+    const fetchImpl = vi.fn(async () => new Response("{}", { status: 200 }));
+
+    await sendMetaText(
+      { to: "+21628287799", text: "هذه جملة قصيرة. ".repeat(400), pauseMs: chunkPauseMs },
+      {
+        accessToken: "t",
+        phoneNumberId: "123",
+        apiVersion: "v21.0",
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+        sleep: async () => {},
+      },
+    );
+
+    const payloads = fetchImpl.mock.calls.map((call) =>
+      JSON.parse(String(((call as unknown[])[1] as RequestInit).body)),
+    ) as Array<Record<string, unknown>>;
+    expect(payloads.every((payload) => payload.status !== "read")).toBe(true);
+  });
+
+  it("still accepts a constant pause", async () => {
+    const fetchImpl = vi.fn(async () => new Response("{}", { status: 200 }));
+    const sleeps: number[] = [];
+
+    await sendMetaText(
+      { to: "+21628287799", text: "هذه جملة قصيرة. ".repeat(1_200), pauseMs: 500 },
+      {
+        accessToken: "t",
+        phoneNumberId: "123",
+        apiVersion: "v21.0",
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+        sleep: async (ms) => {
+          sleeps.push(ms);
+        },
+      },
+    );
+
+    expect(sleeps.length).toBeGreaterThan(1);
+    expect(sleeps.every((pause) => pause === 500)).toBe(true);
+  });
+
+  it("never blocks the answer when the typing indicator fails", async () => {
+    const fetchImpl = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { status?: string };
+      if (body.status === "read") return new Response("nope", { status: 400 });
+      return new Response("{}", { status: 200 });
+    });
+
+    const ids = await sendMetaText(
+      {
+        to: "+21628287799",
+        text: "هذه جملة قصيرة. ".repeat(400),
+        pauseMs: chunkPauseMs,
+        messageId: "wamid.in",
+      },
+      {
+        accessToken: "t",
+        phoneNumberId: "123",
+        apiVersion: "v21.0",
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+        sleep: async () => {},
+      },
+    );
+
+    const bodies = fetchImpl.mock.calls.map((call) =>
+      JSON.parse(String((call[1] as RequestInit).body)),
+    ) as Array<Record<string, unknown>>;
+    const texts = bodies.filter((body) => body.status !== "read");
+    const typing = bodies.filter((body) => body.status === "read");
+
+    // Every typing call was attempted, failed, and no text batch was lost.
+    expect(typing).toHaveLength(texts.length - 1);
+    expect(texts.length).toBeGreaterThan(1);
+    expect(ids.length).toBeLessThanOrEqual(texts.length);
   });
 
   it("uploads media bytes and returns the media id", async () => {

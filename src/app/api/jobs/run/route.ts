@@ -8,8 +8,12 @@ import { createHash, timingSafeEqual } from "node:crypto";
 
 import {
   createBackgroundExecutor,
+  createFollowUpExecutor,
+  createFollowUpScheduleNext,
+  createFollowUpTargetReader,
   createReminderExecutor,
   createSupabaseJobStore,
+  followUpTickMinutes,
   runDueJobs,
   trimMessagesPerUser,
   type DueJob,
@@ -27,6 +31,7 @@ import { logger } from "@/lib/logger";
 import { runLearningTick, type LearningTickResult } from "@/lib/learning";
 import { getSupabaseAdmin } from "@/lib/supabase/client";
 import { purgeDueDeletions } from "@/lib/privacy/deletion";
+import { createOutgoingTextSender } from "@/whatsapp/outgoing";
 import { sendMetaText } from "@/whatsapp";
 
 export const runtime = "nodejs";
@@ -142,12 +147,48 @@ export async function GET(request: Request): Promise<Response> {
     },
   });
 
+  // Follow-up check-ins: read the real state of the followed target, send
+  // through the same guarded outgoing path, and only queue the next cycle
+  // when the capability gate allows it (no scheduler -> nothing written).
+  const outgoingText = createOutgoingTextSender({
+    send: (input) => sendMetaText(input, { accessToken, phoneNumberId, apiVersion }),
+  });
+  const followUpExecutor = createFollowUpExecutor({
+    getTargetState: createFollowUpTargetReader({
+      async getJob(id) {
+        const { data, error } = await supabase
+          .from("scheduled_jobs")
+          .select("status,last_error")
+          .eq("id", id)
+          .maybeSingle();
+        if (error) throw new Error(error.message);
+        return (data as { status: string; last_error?: string | null } | null) ?? null;
+      },
+      async getCommitment(id) {
+        const { data, error } = await supabase
+          .from("commitments")
+          .select("status")
+          .eq("id", id)
+          .maybeSingle();
+        if (error) throw new Error(error.message);
+        return (data as { status: string } | null) ?? null;
+      },
+    }),
+    send: async ({ to, text }) => {
+      await outgoingText({ to, text });
+    },
+    scheduleNext: createFollowUpScheduleNext({ tickMinutes: followUpTickMinutes() }),
+  });
+
   const summary = await runDueJobs({
     store: createSupabaseJobStore(),
     executor: {
       async execute(job: DueJob) {
         if (job.kind === "commitment_reminder") {
           return reminderExecutor.execute(job);
+        }
+        if (job.kind === "follow_up") {
+          return followUpExecutor.execute(job);
         }
         return backgroundExecutor.execute(job);
       },

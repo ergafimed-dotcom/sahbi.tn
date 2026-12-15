@@ -4551,3 +4551,19 @@ begin
   end if;
 end;
 $$;
+
+-- ===== 0032_follow_up_jobs.sql =====
+-- Follow-up on long tasks: the durable job loop also carries check-ins.
+alter table public.scheduled_jobs drop constraint if exists scheduled_jobs_kind_check;
+alter table public.scheduled_jobs
+  add constraint scheduled_jobs_kind_check
+  check (
+    kind in (
+      'morning_digest',
+      'commitment_reminder',
+      'overdue_follow_up',
+      'background_task',
+      'messages_retention',
+      'follow_up'
+    )
+  );

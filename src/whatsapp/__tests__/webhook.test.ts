@@ -651,6 +651,62 @@ describe("Meta webhook core", () => {
     expect(finished).toEqual([{ id: "wa:wamid.burst.1", status: "done" }]);
   });
 
+  it("drops the answer when a newer message arrived during generation", async () => {
+    const brainReply = vi.fn(async () => "جواب قديم");
+    let lookups = 0;
+    const newerInbound = vi.fn(async () => {
+      lookups += 1;
+      // Pre-check (after the debounce) sees nothing; the delivery check sees
+      // the follow-up that landed while the brain was working.
+      return lookups > 1;
+    });
+    const { deps, sent, finished } = createDeps({
+      brainReply,
+      newerInbound,
+      timers: {
+        setInterval: () => 1,
+        clearInterval() {},
+        setTimeout: (callback) => {
+          callback();
+          return 1;
+        },
+        clearTimeout() {},
+      },
+    });
+
+    await handleMetaWebhook(signedRequest(payload("wamid.race.1", "اعمللي صفحة")), deps);
+
+    expect(brainReply).toHaveBeenCalledTimes(1);
+    expect(newerInbound).toHaveBeenCalledTimes(2);
+    expect(sent).toHaveLength(0);
+    expect(finished).toEqual([{ id: "wa:wamid.race.1", status: "done" }]);
+  });
+
+  it("still answers when the delivery-time lookup fails", async () => {
+    const brainReply = vi.fn(async () => "أهلا");
+    const newerInbound = vi
+      .fn()
+      .mockResolvedValueOnce(false)
+      .mockRejectedValueOnce(new Error("db down"));
+    const { deps, sent } = createDeps({
+      brainReply,
+      newerInbound,
+      timers: {
+        setInterval: () => 1,
+        clearInterval() {},
+        setTimeout: (callback) => {
+          callback();
+          return 1;
+        },
+        clearTimeout() {},
+      },
+    });
+
+    await handleMetaWebhook(signedRequest(payload("wamid.race.2", "أهلا")), deps);
+
+    expect(sent).toEqual([{ to: "+21628287799", text: "أهلا" }]);
+  });
+
   it("answers through the brain when no newer message arrived during the debounce", async () => {
     const brainReply = vi.fn(async () => "أهلا بيك");
     const { deps, sent } = createDeps({
@@ -671,6 +727,20 @@ describe("Meta webhook core", () => {
 
     expect(brainReply).toHaveBeenCalledTimes(1);
     expect(sent).toEqual([{ to: "+21628287799", text: "أهلا بيك" }]);
+  });
+
+  it("hands the inbound message id to the sender for inter-batch typing", async () => {
+    const brainReply = vi.fn(async () => "جواب");
+    const contexts: Array<{ messageId?: string } | undefined> = [];
+    const { deps } = createDeps({ brainReply });
+    deps.sender.send = async (_message, context) => {
+      contexts.push(context);
+    };
+
+    await handleMetaWebhook(signedRequest(payload("wamid.ctx.1", "سلام")), deps);
+
+    expect(brainReply).toHaveBeenCalledTimes(1);
+    expect(contexts).toEqual([{ messageId: "wamid.ctx.1" }]);
   });
 
   it("lets the last message of a burst answer for all of them", async () => {

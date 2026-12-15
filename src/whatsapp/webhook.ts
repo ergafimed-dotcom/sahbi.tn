@@ -73,7 +73,11 @@ export interface InviteResolver {
 }
 
 export interface ReplySender {
-  send(input: { to: string; text: string }): Promise<void>;
+  send(
+    input: { to: string; text: string },
+    /** Delivery metadata: the inbound Meta id drives the inter-batch typing. */
+    context?: { messageId?: string },
+  ): Promise<void>;
   /** Sends a generated image (uploaded media id or raw bytes handled by the caller). */
   sendImage?(input: {
     to: string;
@@ -463,6 +467,28 @@ export async function handleMetaWebhook(
     return { delivered: true };
   }
 
+  /**
+   * Final gate before delivery. Generation takes seconds (p50 ≈ 6.5 s, p90
+   * ≈ 13 s), so a follow-up often arrives while the answer is being written:
+   * the 1.5 s pre-check cannot see it. The newer turn answers both messages
+   * from the log, so sending this one too would duplicate or contradict it.
+   * Only a definitive `true` skips; a failing lookup never blocks a reply.
+   */
+  async function supersededByNewer(
+    message: MetaInboundMessage,
+    phone: string,
+    eventId: string,
+  ): Promise<boolean> {
+    if (!deps.newerInbound) return false;
+    const newer = await deps
+      .newerInbound({ phone, messageId: message.messageId })
+      .catch(() => false);
+    if (!newer) return false;
+    logger.info("whatsapp.superseded", { message_id: message.messageId });
+    await deps.inbound.finish(eventId, "done");
+    return true;
+  }
+
   async function processMessage(
     message: MetaInboundMessage,
     hasLaterInBatch = false,
@@ -804,6 +830,9 @@ export async function handleMetaWebhook(
           });
           if (reply && reply.trim().length > 0) {
             const answer = stripClosingPressure(reply);
+            // A message that arrived during generation wins: its own turn
+            // reads this one from the log and answers both.
+            if (await supersededByNewer(message, phone, eventId)) return;
             // Voice only when explicitly requested; otherwise (or on any voice
             // failure) the answer leaves as text. A notice is appended when
             // the person asked for voice and none could be produced.
@@ -817,10 +846,13 @@ export async function handleMetaWebhook(
               await deps.inbound.finish(eventId, "done");
               return;
             }
-            await deps.sender.send({
-              to: phone,
-              text: voice.notice ? `${answer}\n\n${voice.notice}` : answer,
-            });
+            await deps.sender.send(
+              {
+                to: phone,
+                text: voice.notice ? `${answer}\n\n${voice.notice}` : answer,
+              },
+              { messageId: message.messageId },
+            );
             await deps.inbound.finish(eventId, "done");
             logger.info("whatsapp.brain_processed", { message_id: message.messageId });
             return;

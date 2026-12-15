@@ -13,7 +13,7 @@ export type MemoryCommand =
   | { kind: "show" }
   | {
       kind: "task";
-      action: "cancel" | "done" | "snooze";
+      action: "cancel" | "done" | "snooze" | "follow";
       /** 1-based task number when the user named one, otherwise null. */
       index: number | null;
       /** Snooze delay in minutes (only for action "snooze"). */
@@ -143,8 +143,12 @@ export function parseMemoryCommand(text: string): MemoryCommand | null {
       t,
     ) ||
       (pluralTarget && /(احذف|امسح|فسخ|الغي|cancel|delete)/i.test(t)));
+  // An explicit check-in request may come without a task noun
+  // ("رجعلي بالنتيجة"): it opens the task block on its own.
+  const followIntent =
+    /(تابعني|تابعها|تابعوها|متابعة|رجعلي\s+بالنتيج|follow[\s-]?up|check\s+on)/i.test(t);
   if (negatedTask && TASK_NOUN.test(t)) return null;
-  if (TASK_NOUN.test(t) || deleteThemAll) {
+  if (TASK_NOUN.test(t) || deleteThemAll || followIntent) {
     const numbered = /(?:المهمة|مهمة|تذكير|task|rappel|reminder)\s*#?\s*(\d{1,2})/i.exec(t);
     const index = numbered?.[1] ? Number(numbered[1]) : null;
     if (
@@ -161,6 +165,11 @@ export function parseMemoryCommand(text: string): MemoryCommand | null {
     }
     if (/(كمّلت|كملت|خلّصت|خلصت|أنجزت|انجزت|done|completed|finit)/i.test(t)) {
       return { kind: "task", action: "done", index, minutes: null };
+    }
+    // "تابع المهمة" / "رجعلي بالنتيجة": explicit check-in request. Handled
+    // before snooze so a delay in the same sentence never turns it silent.
+    if (followIntent || /(^|\s)تابع(?:\s|$)/i.test(t)) {
+      return { kind: "task", action: "follow", index, minutes: null };
     }
     // "زيد" alone is not snooze: "زيد تذكير" asks for a NEW reminder.
     const minutes = parseMinutes(t);

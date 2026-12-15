@@ -26,8 +26,21 @@ export {
   type WebhookLogger,
 } from "./webhook";
 export { downloadMetaMedia, type MetaMediaDownload } from "./media";
+export {
+  createOutgoingTextSender,
+  type OutgoingBatchSendInput,
+  type OutgoingLogger,
+  type OutgoingTextDeps,
+  type SendOutgoingTextInput,
+} from "./outgoing";
 export { splitMessage } from "./text-split";
-export { CHUNK_PAUSE_MS, readBeforeTypingMs } from "./rhythm";
+export {
+  CHUNK_PAUSE_MAX_MS,
+  CHUNK_PAUSE_MS,
+  CHUNK_PAUSE_STEP_MS,
+  chunkPauseMs,
+  readBeforeTypingMs,
+} from "./rhythm";
 export { createSupabaseInboundStore } from "./inbound-supabase";
 export { createSupabaseIdentityLookup } from "./identity-supabase";
 export {

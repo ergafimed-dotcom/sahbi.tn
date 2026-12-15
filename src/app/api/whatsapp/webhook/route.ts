@@ -107,13 +107,12 @@ import {
   publishPage,
 } from "@/lib/pages/publisher";
 import { latestEditablePage, trackPage } from "@/lib/pages/store";
-import { replaceBrokenCloudLinks } from "@/lib/pages/links";
 import { logger } from "@/lib/logger";
+import { cancelFollowUpJobs, scheduleFollowUp } from "@/jobs";
 import { activeCompass, captureTurnSignals } from "@/lib/learning";
 import { withConstitution } from "@/lib/prompt/constitution";
 
 import {
-  CHUNK_PAUSE_MS,
   createSupabaseIdentityLookup,
   createSupabaseInboundStore,
   DEFAULT_REMINDER_TITLE,
@@ -138,6 +137,7 @@ import {
   uploadMetaMedia,
   wantsHighResolution,
 } from "@/whatsapp";
+import { createOutgoingTextSender } from "@/whatsapp/outgoing";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -193,6 +193,10 @@ export async function POST(request: Request): Promise<Response> {
     openbotAgentId,
     reactions,
   } = values;
+
+  // Links published during this request: never HEAD-checked right after the
+  // KV write (eventual consistency would fake a 404 on a brand-new page).
+  const freshPageLinks = new Set<string>();
 
   // OpenBot is optional: the brain is the main path. On Vercel (or any
   // serverless host) there is no local OpenBot, so the legacy agent is not
@@ -271,6 +275,7 @@ export async function POST(request: Request): Promise<Response> {
       tool: "publishTextPage",
       result: { url: published.url, slug: published.slug },
     });
+    freshPageLinks.add(published.url);
     return published.url;
   };
 
@@ -883,6 +888,8 @@ export async function POST(request: Request): Promise<Response> {
               .update({ status: "cancelled", updated_at: new Date().toISOString() })
               .eq("status", "pending")
               .contains("payload", { commitment_id: item.id });
+            // Follow-up cycles are keyed by target, not commitment_id.
+            await cancelFollowUpJobs({ kind: "commitment", id: item.id }).catch(() => 0);
           }
           return finish(
             `✅ حذفت ${open.length} تذكير: ${open.map((item) => `«${item.title}»`).join("، ")}`,
@@ -899,6 +906,23 @@ export async function POST(request: Request): Promise<Response> {
           );
         }
 
+        if (memoryCommand.action === "follow") {
+          const outcome = await scheduleFollowUp({
+            userId: user.id,
+            phone,
+            target: { kind: "commitment", id: task.id },
+            label: task.title,
+          }).catch(() => ({ scheduled: false as const, reason: "error" }));
+          if (outcome.scheduled) {
+            return finish(`👌 باهي، باش نتفقّد «${task.title}» ونرجعلك بالنتيجة كي تكمل.`);
+          }
+          return finish(
+            outcome.reason === "no_scheduler" || outcome.reason === "tick_too_slow"
+              ? "ما عنديش جدولة تفقّد دقيقة توّة، ما ننجمش نتابعها وحدي. اكتبلي كي تحب ونشوفلك الحالة."
+              : "ما نجمتش نبرمج المتابعة توّة. عاود بعد شوية.",
+          );
+        }
+
         if (memoryCommand.action === "cancel" || memoryCommand.action === "done") {
           await memory.commitments.update(user.id, task.id, {
             status: memoryCommand.action === "cancel" ? "cancelled" : "completed",
@@ -908,6 +932,7 @@ export async function POST(request: Request): Promise<Response> {
             .update({ status: "cancelled", updated_at: new Date().toISOString() })
             .eq("status", "pending")
             .contains("payload", { commitment_id: task.id });
+          await cancelFollowUpJobs({ kind: "commitment", id: task.id }).catch(() => 0);
           return finish(
             memoryCommand.action === "cancel"
               ? `✅ لغيت المهمة «${task.title}» وما عادش يجيك تذكيرها.`
@@ -1035,6 +1060,7 @@ export async function POST(request: Request): Promise<Response> {
               title: "Sahbi dashboard",
               url: published.url,
             });
+            freshPageLinks.add(published.url);
             await recordAction({
               userId: user.id,
               kind: ACTION_KINDS.dashboard,
@@ -1091,6 +1117,7 @@ export async function POST(request: Request): Promise<Response> {
             tool: "page_publish",
             result: { url: published.url, slug: published.slug },
           });
+          freshPageLinks.add(published.url);
           return finish(
             `✅ صفحتك جاهزة:\n${published.url}\nما نبعتلكش الكود هنا. حل الرابط، وإذا تحب نبدل حاجة قلّي شنوة.`,
           );
@@ -1435,6 +1462,7 @@ export async function POST(request: Request): Promise<Response> {
             provider,
             connectUrl,
           });
+          freshPageLinks.add(connectPageUrl);
           await savePendingIntegration(phone, provider).catch(() => {});
           return finish(
             `باش نربط ${provider} بحسابك، افتح الرابط هذا واعمل التصريح:\n${connectPageUrl}\nالرابط صالح لدقائق فقط. من بعد ما تكمل، ارجع قلّي "تم" باش نتأكد ونعطيك علاوة الربط +35.`,
@@ -1831,64 +1859,45 @@ export async function POST(request: Request): Promise<Response> {
     // the webhook core and the sender: no second local copy exists anymore.
     sender: {
       // Last gate before WhatsApp: code or over-long text NEVER leaves as a
-      // message, whichever path produced it. It becomes a page + link.
-      send: async ({ to, text }) => {
-        let finalText = text;
-        if (needsExternalPage(text)) {
-          try {
-            finalText = `✅ هاك الصفحة كاملة:\n${await publishTextPage(to, text)}`;
-            logger.info("whatsapp.long_text_published", { length: text.length });
-          } catch (error) {
-            logger.warn("whatsapp.long_text_publish_failed", {
-              length: text.length,
-              error: error instanceof Error ? error.message : String(error),
-            });
-            finalText = "ما نجمتش ننشر الصفحة توة 🙏 عاود الطلب بعد شوية.";
-          }
-        }
-
-        // A cloud link that was not just published may be stale (short-lived
-        // connect link, erased page, model repeating old history): verify it
-        // before delivery instead of sending a 404.
-        if (/sahbi\.tn\/cloud\//i.test(finalText)) {
-          const checked = await replaceBrokenCloudLinks(finalText).catch(() => ({
-            text: finalText,
-            broken: [] as string[],
-          }));
-          finalText = checked.text;
-          if (checked.broken.length > 0) {
-            logger.warn("whatsapp.broken_page_link", { count: checked.broken.length });
-            finalText = `${finalText}\n\nالرابط القديم ما بقاش يخدم — اطلب مني الصفحة من جديد ونعطيك رابط جديد.`;
-          }
-        }
-
-        const ids = await sendMetaText(
-          { to, text: finalText, pauseMs: CHUNK_PAUSE_MS },
-          meta,
-        );
-        const waMessageId = ids[0];
-        if (waMessageId) {
-          // Log our own replies by their Meta id so a later quoted reply
-          // ("répondre à") can be resolved back to this exact text.
-          try {
-            const memory = createSupabaseMemoryService();
-            const user = await memory.accounts.getOrCreateByPhone(to);
-            await getSupabaseAdmin()
-              .from("messages")
-              .upsert(
-                {
-                  user_id: user.id,
-                  wa_message_id: waMessageId,
-                  role: "assistant",
-                  content: finalText,
-                  model: "sahbi-webhook",
-                },
-                { onConflict: "wa_message_id", ignoreDuplicates: true },
-              );
-          } catch {
-            // Logging is best-effort; the reply already reached the user.
-          }
-        }
+      // message, whichever path produced it. It becomes a page + link, and
+      // every page link is sanitised. The publish-failure path keeps the full
+      // answer. All of it lives in `outgoing.ts`, unit-tested.
+      send: async ({ to, text }, context) => {
+        const outgoing = createOutgoingTextSender({
+          send: (input) => sendMetaText(input, meta),
+          publishPage: publishTextPage,
+          logger,
+          onSent: async ({ ids, text: finalText }) => {
+            const waMessageId = ids[0];
+            if (!waMessageId) return;
+            // Log our own replies by their Meta id so a later quoted reply
+            // ("répondre à") can be resolved back to this exact text.
+            try {
+              const memory = createSupabaseMemoryService();
+              const user = await memory.accounts.getOrCreateByPhone(to);
+              await getSupabaseAdmin()
+                .from("messages")
+                .upsert(
+                  {
+                    user_id: user.id,
+                    wa_message_id: waMessageId,
+                    role: "assistant",
+                    content: finalText,
+                    model: "sahbi-webhook",
+                  },
+                  { onConflict: "wa_message_id", ignoreDuplicates: true },
+                );
+            } catch {
+              // Logging is best-effort; the reply already reached the user.
+            }
+          },
+        });
+        await outgoing({
+          to,
+          text,
+          ...(context?.messageId ? { messageId: context.messageId } : {}),
+          exemptLinks: [...freshPageLinks],
+        });
       },
       sendImage: async ({ to, bytes, mimeType, caption }) => {
         const mediaId = await uploadMetaMedia({ bytes, mimeType }, meta);

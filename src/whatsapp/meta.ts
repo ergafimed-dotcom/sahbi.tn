@@ -204,11 +204,20 @@ async function postMeta(payload: unknown, config: MetaSendConfig): Promise<unkno
  * Sends text and resolves with the Meta message ids, one per chunk.
  *
  * Long text is split on meaning (see `text-split.ts`), not mid-word, and a
- * short pause separates the batches so the answer reads like a person
- * sending a few messages instead of one wall of text.
+ * pause separates the batches so the answer reads like a person sending a few
+ * messages instead of one wall of text. The pause can be a gradient (see
+ * `chunkPauseMs`); when the inbound `messageId` is known, the "typing…"
+ * indicator is renewed before each new batch.
  */
 export async function sendMetaText(
-  input: { to: string; text: string; pauseMs?: number },
+  input: {
+    to: string;
+    text: string;
+    /** Constant pause, or a per-batch gradient (1 = pause before batch 2). */
+    pauseMs?: number | ((index: number) => number);
+    /** Inbound Meta id: renews the typing indicator between batches. */
+    messageId?: string;
+  },
   config: MetaSendConfig,
 ): Promise<string[]> {
   const sleep =
@@ -219,7 +228,15 @@ export async function sendMetaText(
   for (let index = 0; index < chunks.length; index += 1) {
     const chunk = chunks[index]!;
     if (chunk.length === 0) continue;
-    if (index > 0 && input.pauseMs && input.pauseMs > 0) await sleep(input.pauseMs);
+    if (index > 0) {
+      // Best effort: a failed indicator never costs the answer.
+      if (input.messageId) {
+        await sendMetaTypingIndicator(input.messageId, config).catch(() => {});
+      }
+      const pause =
+        typeof input.pauseMs === "function" ? input.pauseMs(index) : input.pauseMs;
+      if (pause && pause > 0) await sleep(pause);
+    }
     const result = await postMeta(
       {
         messaging_product: "whatsapp",

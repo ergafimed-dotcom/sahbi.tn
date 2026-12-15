@@ -840,7 +840,7 @@ export const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   {
     name: "sahbi_page_publish",
     description:
-      "Publishes a complete self-contained HTML page for THIS user on Cloudflare and returns its URL. Use it for any web page, demo, landing or HTML+CSS request. NEVER paste the HTML in the chat: send the returned link.",
+      "Publishes a complete self-contained HTML page for THIS user and returns its public URL (my.sahbi.tn/cloud/… or agent.sahbi.tn/cloud/…). Use it for any web page, demo, landing or HTML+CSS request. NEVER paste the HTML in the chat: send the returned link. The returned link is the ONLY valid one: never compose, guess, shorten or reuse a link from another turn; if this call fails, say it failed instead of inventing a URL.",
     inputSchema: {
       type: "object",
       properties: {
