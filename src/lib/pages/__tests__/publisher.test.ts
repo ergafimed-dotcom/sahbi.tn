@@ -56,10 +56,71 @@ describe("publishPage", () => {
     });
 
     expect(out.url.startsWith("https://my.sahbi.tn/cloud/")).toBe(true);
-    expect(urls).toEqual([
+    expect(urls.slice(0, 2)).toEqual([
       "https://agent.sahbi.tn/cloud/_publish",
       "https://my.sahbi.tn/cloud/_publish",
     ]);
+    // The returned URL was then really read back.
+    expect(urls[2]).toBe(out.url);
+  });
+
+  it("retries a fresh page that is not visible yet, then returns it", async () => {
+    const reads: number[] = [];
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (String(url).endsWith("/_publish")) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      reads.push(1);
+      return new Response("nope", { status: reads.length === 1 ? 404 : 200 });
+    }) as unknown as typeof fetch;
+    const sleeps: number[] = [];
+
+    const out = await publishPage({
+      html: "<html></html>",
+      kind: "page",
+      baseUrl: "https://my.sahbi.tn/cloud",
+      secret: "s",
+      fetchImpl,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+
+    expect(out.url.startsWith("https://my.sahbi.tn/cloud/")).toBe(true);
+    expect(reads).toHaveLength(2);
+    expect(sleeps).toEqual([800]);
+  });
+
+  it("never returns a URL that does not answer (403/522 instead of a dead link)", async () => {
+    const fetchImpl = vi.fn(async (url: string) =>
+      String(url).endsWith("/_publish")
+        ? new Response(JSON.stringify({ ok: true }), { status: 200 })
+        : new Response("error code: 522", { status: 522 }),
+    ) as unknown as typeof fetch;
+
+    await expect(
+      publishPage({
+        html: "<html></html>",
+        kind: "page",
+        baseUrl: "https://my.sahbi.tn/cloud",
+        secret: "s",
+        fetchImpl,
+        sleep: async () => {},
+      }),
+    ).rejects.toThrow(/not reachable \(522\)/);
+  });
+
+  it("can skip the verification explicitly (queue-only paths)", async () => {
+    const fetchImpl = okFetch();
+    await publishPage({
+      html: "<html></html>",
+      kind: "page",
+      baseUrl: "https://my.sahbi.tn/cloud",
+      secret: "s",
+      fetchImpl,
+      verify: false,
+    });
+    expect((fetchImpl as unknown as { mock: { calls: unknown[] } }).mock.calls).toHaveLength(1);
   });
 
   it("reuses an explicit dashboard slug", async () => {
@@ -99,6 +160,66 @@ describe("publishPage", () => {
         fetchImpl: okFetch(),
       }),
     ).rejects.toThrow(/ADMIN_SECRET/);
+  });
+});
+
+describe("publish time budget and failure detail", () => {
+  it("aborts a hanging publish instead of eating the route's whole budget", async () => {
+    const fetchImpl = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () =>
+            reject(new DOMException("The operation was aborted.", "AbortError")),
+          );
+        }),
+    ) as unknown as typeof fetch;
+
+    await expect(
+      publishPage({
+        html: "<html></html>",
+        kind: "page",
+        baseUrl: "https://my.sahbi.tn/cloud",
+        secret: "s",
+        fetchImpl,
+        timeoutMs: 40,
+      }),
+    ).rejects.toThrow(/^Publish timed out after \d+ms\.$/);
+  });
+
+  it("reports operation, duration, status and cf-ray on a blocked publish", async () => {
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response("<!DOCTYPE html><title>Just a moment...</title>", {
+          status: 403,
+          headers: { "cf-ray": "a6af49bf597e7c9e-DFW" },
+        }),
+    ) as unknown as typeof fetch;
+
+    await expect(
+      publishPage({
+        html: "<html></html>",
+        kind: "page",
+        baseUrl: "https://my.sahbi.tn/cloud",
+        secret: "s",
+        fetchImpl,
+      }),
+    ).rejects.toThrow(
+      /Publish failed after \d+ms \(403, cf-ray a6af49bf597e7c9e-DFW\): <!DOCTYPE html>/,
+    );
+  });
+
+  it("keeps the same detail when a delete is blocked", async () => {
+    const fetchImpl = vi.fn(
+      async () => new Response("blocked", { status: 403, headers: { "cf-ray": "ray-1" } }),
+    ) as unknown as typeof fetch;
+
+    await expect(
+      deletePublishedPages(["a".repeat(32)], {
+        baseUrl: "https://my.sahbi.tn/cloud",
+        secret: "s",
+        fetchImpl,
+      }),
+    ).rejects.toThrow(/Delete failed after \d+ms \(403, cf-ray ray-1\): blocked/);
   });
 });
 

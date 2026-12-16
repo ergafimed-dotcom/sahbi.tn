@@ -36,6 +36,12 @@ export interface PublishInput {
   fallbackBaseUrl?: string;
   secret?: string;
   fetchImpl?: typeof fetch;
+  /** Verifies the public URL answers before returning it (default true). */
+  verify?: boolean;
+  /** Wait between two verification attempts (tests inject a no-op). */
+  sleep?: (ms: number) => Promise<void>;
+  /** Per-attempt HTTP budget for the publish write (default PUBLISH_HTTP_TIMEOUT_MS). */
+  timeoutMs?: number;
 }
 
 export interface PublishResult {
@@ -47,6 +53,66 @@ export interface PublishResult {
 }
 
 const DEFAULT_BASE_URL = "https://sahbi.tn/cloud";
+
+/**
+ * Per-attempt HTTP budget for a publish/delete write and for a verification
+ * read. The WhatsApp route has maxDuration = 60 s: a hanging Cloudflare
+ * challenge must fail fast with a clear cause instead of eating the route.
+ */
+export const PUBLISH_HTTP_TIMEOUT_MS = 7_000;
+export const PUBLISH_VERIFY_HTTP_TIMEOUT_MS = 4_000;
+
+/**
+ * Verification attempts after a publish. The first read is immediate; the two
+ * others cover the KV eventual consistency (a fresh page can 404 for a short
+ * while). Total added wait stays under 3 s.
+ */
+export const PUBLISH_VERIFY_DELAYS_MS: readonly number[] = [0, 800, 2_000];
+
+const defaultSleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * One readable failure line, never with the secret: the operation, how long it
+ * really took, and the transport cause when the request was aborted.
+ */
+function fetchFailure(operation: string, error: unknown, durationMs: number): Error {
+  const aborted =
+    error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError");
+  if (aborted) return new Error(`${operation} timed out after ${durationMs}ms.`);
+  const message = error instanceof Error ? error.message : String(error);
+  return new Error(`${operation} failed after ${durationMs}ms: ${message}`);
+}
+
+/**
+ * A URL is only returned to the caller (and to the model) when the page really
+ * answers: 2xx/3xx is success, 404 right after a write is retried, anything
+ * else (403 from an edge rule, 5xx, network) is retried then reported.
+ */
+async function verifyPublishedUrl(
+  url: string,
+  fetchImpl: typeof fetch,
+  sleep: (ms: number) => Promise<void>,
+): Promise<void> {
+  let last = "network";
+  for (const delay of PUBLISH_VERIFY_DELAYS_MS) {
+    if (delay > 0) await sleep(delay);
+    let response: Response;
+    try {
+      response = await fetchImpl(url, {
+        method: "GET",
+        redirect: "manual",
+        signal: AbortSignal.timeout(PUBLISH_VERIFY_HTTP_TIMEOUT_MS),
+      });
+    } catch {
+      last = "network";
+      continue;
+    }
+    last = String(response.status);
+    if (response.status >= 200 && response.status < 400) return;
+  }
+  throw new Error(`Published page is not reachable (${last}).`);
+}
 
 function cleanBaseUrl(value: string): string {
   return value.replace(/\/+$/, "");
@@ -117,13 +183,31 @@ async function postPublish(input: {
   secret: string;
   body: unknown;
   fetchImpl?: typeof fetch;
+  timeoutMs?: number;
 }): Promise<void> {
-  const response = await (input.fetchImpl ?? fetch)(`${input.baseUrl}/_publish`, {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-pages-secret": input.secret },
-    body: JSON.stringify(input.body),
-  });
-  if (!response.ok) throw new Error(`Publish failed (${response.status}).`);
+  const startedAt = Date.now();
+  let response: Response;
+  try {
+    response = await (input.fetchImpl ?? fetch)(`${input.baseUrl}/_publish`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-pages-secret": input.secret },
+      body: JSON.stringify(input.body),
+      signal: AbortSignal.timeout(input.timeoutMs ?? PUBLISH_HTTP_TIMEOUT_MS),
+    });
+  } catch (error) {
+    throw fetchFailure("Publish", error, Date.now() - startedAt);
+  }
+  const durationMs = Date.now() - startedAt;
+  if (!response.ok) {
+    // Keep the real cause readable (403 from an edge rule vs 401 from the
+    // worker): operation, duration, status, Cloudflare ray and a short body,
+    // never the secret.
+    const detail = await response.text().catch(() => "");
+    const ray = response.headers.get("cf-ray");
+    throw new Error(
+      `Publish failed after ${durationMs}ms (${response.status}${ray ? `, cf-ray ${ray}` : ""}): ${detail.slice(0, 120)}`,
+    );
+  }
 }
 
 /**
@@ -137,6 +221,7 @@ async function publishWithFallback(input: {
   secret: string;
   body: unknown;
   fetchImpl?: typeof fetch;
+  timeoutMs?: number;
 }): Promise<string> {
   try {
     await postPublish(input);
@@ -176,18 +261,36 @@ export async function publishRedirect(input: {
  */
 export async function deletePublishedPages(
   slugs: string[],
-  input: { baseUrl?: string; secret?: string; fetchImpl?: typeof fetch } = {},
+  input: {
+    baseUrl?: string;
+    secret?: string;
+    fetchImpl?: typeof fetch;
+    timeoutMs?: number;
+  } = {},
 ): Promise<number> {
   const valid = slugs.filter((slug) => /^[a-f0-9]{16,64}$/.test(slug));
   if (valid.length === 0) return 0;
   const { baseUrl, secret } = resolveConfig(input);
   if (!secret) throw new Error("SAHBI_PAGES_ADMIN_SECRET is not configured.");
-  const response = await (input.fetchImpl ?? fetch)(`${baseUrl}/_delete`, {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-pages-secret": secret },
-    body: JSON.stringify({ slugs: valid }),
-  });
-  if (!response.ok) throw new Error(`Page deletion failed (${response.status}).`);
+  const startedAt = Date.now();
+  let response: Response;
+  try {
+    response = await (input.fetchImpl ?? fetch)(`${baseUrl}/_delete`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-pages-secret": secret },
+      body: JSON.stringify({ slugs: valid }),
+      signal: AbortSignal.timeout(input.timeoutMs ?? PUBLISH_HTTP_TIMEOUT_MS),
+    });
+  } catch (error) {
+    throw fetchFailure("Delete", error, Date.now() - startedAt);
+  }
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "");
+    const ray = response.headers.get("cf-ray");
+    throw new Error(
+      `Delete failed after ${Date.now() - startedAt}ms (${response.status}${ray ? `, cf-ray ${ray}` : ""}): ${detail.slice(0, 120)}`,
+    );
+  }
   return valid.length;
 }
 
@@ -214,6 +317,13 @@ export async function publishPage(input: PublishInput): Promise<PublishResult> {
       ...(input.ttlSeconds ? { ttl_seconds: input.ttlSeconds } : {}),
     },
     fetchImpl: input.fetchImpl,
+    timeoutMs: input.timeoutMs,
   });
-  return { slug, url: `${used}/${slug}`, kind: input.kind, baseUrl: used };
+  const url = `${used}/${slug}`;
+  // Never hand back a link that was not proven reachable: a 403/522 here used
+  // to become a dead link in the chat.
+  if (input.verify !== false) {
+    await verifyPublishedUrl(url, input.fetchImpl ?? fetch, input.sleep ?? defaultSleep);
+  }
+  return { slug, url, kind: input.kind, baseUrl: used };
 }

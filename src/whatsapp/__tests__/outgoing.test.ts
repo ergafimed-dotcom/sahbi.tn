@@ -79,7 +79,12 @@ describe("createOutgoingTextSender", () => {
     expect(batches[0]?.text).toBe(LONG);
     expect(warnings).toContainEqual({
       event: "whatsapp.long_text_publish_failed",
-      fields: { length: LONG.length, error: "worker 503" },
+      fields: {
+        tool: "publishTextPage",
+        durationMs: expect.any(Number),
+        length: LONG.length,
+        error: "worker 503",
+      },
     });
   });
 

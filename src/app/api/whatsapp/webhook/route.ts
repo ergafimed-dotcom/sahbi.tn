@@ -78,6 +78,7 @@ import {
   type AiAttempt,
 } from "@/lib/ai/router";
 import { buildBrainPrompt } from "@/whatsapp/brain-turn";
+import { PAGE_GENERATION_TIMEOUT_MS } from "@/whatsapp/budgets";
 import { createAgentFileDelivery } from "@/whatsapp/agent-delivery";
 import { agentSharedDir, resolveAgentFiles } from "@/whatsapp/agent-files";
 import {
@@ -560,10 +561,13 @@ export async function POST(request: Request): Promise<Response> {
       // Meta id. Nothing is written to local files anymore.
       const finish = async (reply: string): Promise<string> => {
         if (!needsExternalPage(reply)) return reply;
+        const startedAt = Date.now();
         try {
           return `✅ هاك الصفحة كاملة:\n${await publishTextPage(phone, reply)}`;
         } catch (error) {
           logger.warn("whatsapp.long_answer_publish_failed", {
+            tool: "publishTextPage",
+            durationMs: Date.now() - startedAt,
             error: error instanceof Error ? error.message : String(error),
           });
           return pickVariant(PUBLISH_FAILURE_REPLIES);
@@ -993,6 +997,7 @@ export async function POST(request: Request): Promise<Response> {
             "الصفحة هذي منشورة قبل ما نفعّل التعديل، ما نجمش نبدّلها. اعمل وحدة جديدة و نعدّلها كيف تحب.",
           );
         }
+        const editStartedAt = Date.now();
         try {
           const generated = await generateTextWithFallback("code", {
             systemPrompt: withConstitution(
@@ -1001,7 +1006,7 @@ export async function POST(request: Request): Promise<Response> {
             ),
             history: [],
             userMessage: `الصفحة الحالية:\n${last.html}\n\nالتعديل المطلوب: ${pageEdit.instruction}`,
-            timeoutMs: 90_000,
+            timeoutMs: PAGE_GENERATION_TIMEOUT_MS,
             maxOutputTokens: 8192,
           });
           const html = normalizeGeneratedHtml(generated.text);
@@ -1033,6 +1038,8 @@ export async function POST(request: Request): Promise<Response> {
           return finish(`✅ عدّلت صفحتك:\n${last.url}\nالرابط نفسه ما تبدّلش.`);
         } catch (error) {
           logger.warn("whatsapp.page_edit_failed", {
+            tool: "page_edit",
+            durationMs: Date.now() - editStartedAt,
             error: error instanceof Error ? error.message : String(error),
           });
           return finish("ما نجمتش نعدّل الصفحة توة 🙏 عاود بعد شوية.");
@@ -1053,6 +1060,7 @@ export async function POST(request: Request): Promise<Response> {
         const accountCode =
           (identRow as { primary_code?: string } | null)?.primary_code ?? user.id;
         if (webRequest.kind === "dashboard") {
+          const dashboardStartedAt = Date.now();
           try {
             const data = await gatherDashboardData({ phone, userId: user.id });
             const slug = dashboardSlug(accountCode);
@@ -1084,12 +1092,15 @@ export async function POST(request: Request): Promise<Response> {
             );
           } catch (error) {
             logger.warn("whatsapp.dashboard_publish_failed", {
+              tool: "dashboard",
+              durationMs: Date.now() - dashboardStartedAt,
               error: error instanceof Error ? error.message : String(error),
             });
             return finish("ما نجمتش نجدد اللوحة توة 🙏 عاود بعد شوية.");
           }
         }
 
+        const pageStartedAt = Date.now();
         try {
           const generated = await generateTextWithFallback("code", {
             systemPrompt: withConstitution(
@@ -1098,7 +1109,7 @@ export async function POST(request: Request): Promise<Response> {
             ),
             history: [],
             userMessage: `الطلب: ${webRequest.brief}`,
-            timeoutMs: 60_000,
+            timeoutMs: PAGE_GENERATION_TIMEOUT_MS,
             // Whole page of HTML/CSS/JS: never cut it mid-tag.
             maxOutputTokens: 8192,
           });
@@ -1134,6 +1145,8 @@ export async function POST(request: Request): Promise<Response> {
           );
         } catch (error) {
           logger.warn("whatsapp.page_publish_failed", {
+            tool: "page_publish",
+            durationMs: Date.now() - pageStartedAt,
             error: error instanceof Error ? error.message : String(error),
           });
           return finish(pickVariant(PUBLISH_FAILURE_REPLIES));

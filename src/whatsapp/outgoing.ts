@@ -66,13 +66,19 @@ export function createOutgoingTextSender(deps: OutgoingTextDeps) {
     const fresh = new Set(input.exemptLinks ?? []);
 
     if (deps.publishPage && needsExternalPage(finalText)) {
+      const startedAt = Date.now();
       try {
         const url = await deps.publishPage(input.to, finalText);
         finalText = `✅ هاك الصفحة كاملة:\n${url}`;
         fresh.add(url);
-        deps.logger?.info?.("whatsapp.long_text_published", { length: input.text.length });
+        deps.logger?.info?.("whatsapp.long_text_published", {
+          durationMs: Date.now() - startedAt,
+          length: input.text.length,
+        });
       } catch (error) {
         deps.logger?.warn?.("whatsapp.long_text_publish_failed", {
+          tool: "publishTextPage",
+          durationMs: Date.now() - startedAt,
           length: input.text.length,
           error: error instanceof Error ? error.message : String(error),
         });
