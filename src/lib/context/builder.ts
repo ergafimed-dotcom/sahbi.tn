@@ -100,6 +100,7 @@ export function formatDurableBlock(input: {
       (pref) =>
         !pref.key.startsWith("memo:") &&
         !pref.key.startsWith("profile:") &&
+        !pref.key.startsWith("internal:") &&
         pref.value.trim().length > 0,
     )
     .slice(0, 8)

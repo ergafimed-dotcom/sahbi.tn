@@ -33,7 +33,12 @@ import type { AiTask } from "./keys";
 export type ReasoningEffort = "low" | "medium" | "high";
 
 /** Work categories the matrix is built around. */
-export type ModelCategory = "fast_chat" | "deep_reasoning" | "coding_agents" | "multimodal";
+export type ModelCategory =
+  | "fast_chat"
+  | "site_chat"
+  | "deep_reasoning"
+  | "coding_agents"
+  | "multimodal";
 
 /** One OpenRouter model with the options it needs to answer reliably. */
 export interface OpenRouterModelConfig {
@@ -51,6 +56,14 @@ export const DEFAULT_OPENROUTER_FREE_MODELS: readonly OpenRouterModelConfig[] = 
   { id: "meta/muse-ember-1.1:free", reasoningEffort: "low" },
   { id: "openrouter/free" },
 ];
+
+/** Free models for one task, in the order they are attempted. */
+export function freeModelsForTask(
+  _task: AiTask,
+  models: readonly OpenRouterModelConfig[],
+): OpenRouterModelConfig[] {
+  return [...models];
+}
 
 /**
  * Groq text models, fastest reliable first. `llama-3.1-8b-instant` and
@@ -87,7 +100,11 @@ export const GROQ_TASKS: ReadonlySet<AiTask> = new Set<AiTask>([
   "complex",
 ]);
 
-/** Tasks the free OpenRouter matrix may serve: deep reasoning and code. */
+/**
+ * Tasks the free OpenRouter matrix may serve: deep reasoning and code.
+ * The site chat was removed on 2026-12-16 after repeated production timeouts
+ * (the matrix consumed the whole budget before Gemini could answer).
+ */
 export const OPENROUTER_TASKS: ReadonlySet<AiTask> = new Set<AiTask>(["complex", "code"]);
 
 /**
@@ -96,6 +113,7 @@ export const OPENROUTER_TASKS: ReadonlySet<AiTask> = new Set<AiTask>(["complex",
  */
 export const TASK_CATEGORY: Record<AiTask, ModelCategory> = {
   chat: "fast_chat",
+  site_chat: "site_chat",
   writing: "fast_chat",
   drafting: "fast_chat",
   complex: "deep_reasoning",
@@ -110,6 +128,7 @@ export const TASK_CATEGORY: Record<AiTask, ModelCategory> = {
  */
 export const MODEL_MATRIX: Record<ModelCategory, readonly string[]> = {
   fast_chat: [...DEFAULT_GROQ_MODELS, "gemini-flash"],
+  site_chat: ["gemini-flash"],
   deep_reasoning: [...DEFAULT_OPENROUTER_FREE_MODELS.map((model) => model.id), "gemini-flash"],
   coding_agents: [...DEFAULT_OPENROUTER_FREE_MODELS.map((model) => model.id), "gemini-flash"],
   multimodal: ["gemini-flash"],

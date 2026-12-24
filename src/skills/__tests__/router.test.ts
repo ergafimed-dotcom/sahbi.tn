@@ -8,6 +8,8 @@ import {
   skillBlockForText,
 } from "@/skills/router";
 
+import { TUNISIAN_DERJA_ROUTING_CASES } from "./fixtures/tunisian-derja";
+
 describe("selectSkills", () => {
   it("routes a bill question to the bills playbook", () => {
     expect(selectSkills("خلّص فاتورة الضو متاع STEG")).toContain("bills");
@@ -68,6 +70,16 @@ describe("selectSkills", () => {
   it("returns nothing for an empty message", () => {
     expect(selectSkills("   ")).toEqual([]);
   });
+
+  it.each(TUNISIAN_DERJA_ROUTING_CASES)(
+    "$text routes to $skill and keeps the dialect core in budget",
+    ({ text, skill }) => {
+      expect(selectSkills(text)).toContain(skill);
+      const block = skillBlockForText(text);
+      expect(block).toContain("الدارجة التونسية");
+      expect(block.length).toBeLessThanOrEqual(SKILL_CHAR_BUDGET + 8);
+    },
+  );
 });
 
 describe("renderSkills", () => {

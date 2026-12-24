@@ -1,8 +1,36 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { afterEach, describe, expect, it } from "vitest";
+const { store } = vi.hoisted(() => ({
+  store: new Map<string, Map<string, string>>(),
+}));
+
+vi.mock("@/memory", () => ({
+  createSupabaseMemoryService: () => ({
+    accounts: {
+      getOrCreateByPhone: async (phone: string) => ({
+        id: phone,
+        phone,
+        plan: "pro",
+        createdAt: new Date().toISOString(),
+      }),
+    },
+    preferences: {
+      get: async (userId: string, key: string) => {
+        const value = store.get(userId)?.get(key);
+        return value === undefined
+          ? null
+          : { user_id: userId, key, value, updated_at: new Date().toISOString() };
+      },
+      set: async (userId: string, key: string, value: string) => {
+        const bucket = store.get(userId) ?? new Map<string, string>();
+        bucket.set(key, value);
+        store.set(userId, bucket);
+        return { user_id: userId, key, value, updated_at: new Date().toISOString() };
+      },
+      remove: async (userId: string, key: string) => store.get(userId)?.delete(key) ?? false,
+    },
+  }),
+}));
 
 import {
   clearPendingIntegration,
@@ -11,39 +39,28 @@ import {
   savePendingIntegration,
 } from "../pending";
 
-const dirs: string[] = [];
-
-async function tempDir(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), "sahbi-pending-"));
-  dirs.push(dir);
-  return dir;
-}
-
-afterEach(async () => {
-  await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+beforeEach(() => {
+  store.clear();
 });
 
-describe("pending integration marker", () => {
+describe("pending integration marker (Supabase preferences)", () => {
   it("remembers the provider sent to one phone and clears it", async () => {
-    const dir = await tempDir();
-    await savePendingIntegration("+21620000000", "canva", dir);
-    const loaded = await loadPendingIntegration("+21620000000", dir);
+    await savePendingIntegration("+21620000000", "canva");
+    const loaded = await loadPendingIntegration("+21620000000");
     expect(loaded?.provider).toBe("canva");
-    await clearPendingIntegration("+21620000000", dir);
-    expect(await loadPendingIntegration("+21620000000", dir)).toBeNull();
+    await clearPendingIntegration("+21620000000");
+    expect(await loadPendingIntegration("+21620000000")).toBeNull();
   });
 
   it("isolates phones from each other", async () => {
-    const dir = await tempDir();
-    await savePendingIntegration("+21620000001", "gmail", dir);
-    expect(await loadPendingIntegration("+21620000002", dir)).toBeNull();
-    expect((await loadPendingIntegration("+21620000001", dir))?.provider).toBe("gmail");
+    await savePendingIntegration("+21620000001", "gmail");
+    expect(await loadPendingIntegration("+21620000002")).toBeNull();
+    expect((await loadPendingIntegration("+21620000001"))?.provider).toBe("gmail");
   });
 
   it("treats an old marker as stale", async () => {
-    const dir = await tempDir();
-    await savePendingIntegration("+21620000003", "github", dir);
+    await savePendingIntegration("+21620000003", "github");
     const later = Date.now() + PENDING_TTL_MS + 1_000;
-    expect(await loadPendingIntegration("+21620000003", dir, later)).toBeNull();
+    expect(await loadPendingIntegration("+21620000003", later)).toBeNull();
   });
 });

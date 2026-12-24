@@ -1,6 +1,6 @@
 /**
  * Public Meta WhatsApp Cloud API webhook.
- * Inbound text -> OpenBot agent -> answer -> Meta Graph API.
+ * Inbound text -> single brain (Gemini + tools) -> answer -> Meta Graph API.
  *
  * Configure the callback URL in Meta:
  *   https://sahbi.tn/api/whatsapp/webhook
@@ -12,19 +12,22 @@ import { createHash } from "node:crypto";
 
 import { waitUntil } from "@vercel/functions";
 
-import { createOpenBotClient } from "@/lib/openbot/client";
-import { resolveOpenBotConnection } from "@/lib/openbot/config";
 import { createTaskWithReminder } from "@/jobs/tasks";
-import { SERVER_ENV } from "@/lib/contracts/env";
+import { PUBLIC_ENV, SERVER_ENV } from "@/lib/contracts/env";
 import { GEMINI_MODELS } from "@/lib/contracts/gemini";
 import { getServerEnv } from "@/lib/env/server";
 import { getSupabaseAdmin } from "@/lib/supabase/client";
 import { analyzeDocument, generateContentTurn, transcribeAudio } from "@/lib/gemini/client";
 import { generateImage } from "@/lib/images/client";
 import { connectAppToolkit, executeAppTool, searchAppTools } from "@/lib/composio/sessions";
-import { appActionResultFailed } from "@/lib/composio/result";
+import { extractComposioApproval } from "@/lib/composio/approval";
+import { appActionResultFailed, summarizeAppResult } from "@/lib/composio/result";
+import { activePromo, isPromoInfoRequest, promoFieldsFromCopy, promoFooter, promoInfoReply, PROMO_LAST_SHOWN_PREF_KEY, shouldShowPromo } from "@/lib/promo/promo";
 import {
+  INTEGRATION_LABELS,
   INTEGRATION_PROVIDERS,
+  INTEGRATION_SERVICES,
+  integrationLabel,
   isBareConfirmation,
   listLinkedIntegrations,
   mentionsLinking,
@@ -38,6 +41,7 @@ import {
   savePendingIntegration,
 } from "@/lib/composio/pending";
 import { getAccountStore } from "@/lib/accounts";
+import { formatUnifiedCode } from "@/lib/site-chat";
 import { botCopy, botConfigNumber, botPersona, getBotConfig } from "@/lib/config/bot-config";
 import {
   canReplyAtZeroCredits,
@@ -48,7 +52,12 @@ import {
   fillTemplate,
   type PlanFeature,
 } from "@/lib/plans/policy";
-import { PLAN_DEFINITIONS, IMAGE_CREDIT_COSTS, type AccountPlan } from "@/lib/contracts/plans";
+import {
+  DEFAULT_WHATSAPP_NUMBER,
+  PLAN_DEFINITIONS,
+  IMAGE_CREDIT_COSTS,
+  type AccountPlan,
+} from "@/lib/contracts/plans";
 import { createSupabaseApprovalService, createSupabaseMemoryService } from "@/memory";
 import { CONTEXT_MESSAGE_LIMIT, buildTurnContext } from "@/lib/context/builder";
 import { VOICE_REPLY_LIMITS } from "@/lib/contracts/voice";
@@ -79,8 +88,6 @@ import {
 } from "@/lib/ai/router";
 import { buildBrainPrompt } from "@/whatsapp/brain-turn";
 import { PAGE_GENERATION_TIMEOUT_MS } from "@/whatsapp/budgets";
-import { createAgentFileDelivery } from "@/whatsapp/agent-delivery";
-import { agentSharedDir, resolveAgentFiles } from "@/whatsapp/agent-files";
 import {
   clearPendingReminder,
   loadPendingReminder,
@@ -109,9 +116,18 @@ import {
 } from "@/lib/pages/publisher";
 import { latestEditablePage, trackPage } from "@/lib/pages/store";
 import { logger } from "@/lib/logger";
-import { cancelFollowUpJobs, scheduleFollowUp } from "@/jobs";
+import { normalizePhone } from "@/lib/phone";
+import {
+  cancelAllRecurringTasks,
+  cancelFollowUpJobs,
+  createRecurringTask,
+  describeRecurrence,
+  listRecurringTasks,
+  scheduleFollowUp,
+} from "@/jobs";
 import { activeCompass, captureTurnSignals } from "@/lib/learning";
 import { withConstitution } from "@/lib/prompt/constitution";
+import { stripLeakedToolTraces, TOOL_TRACE_FALLBACK } from "@/lib/text/tool-trace";
 
 import {
   createSupabaseIdentityLookup,
@@ -124,9 +140,11 @@ import {
   handleMetaWebhook,
   markMetaMessageRead,
   missingClockHint,
+  parseImageEditRequest,
   parseImageRequest,
   parseMemoryCommand,
   parsePageEditRequest,
+  parseRecurrenceRequest,
   parseReminderRequest,
   parseWebRequest,
   sendMetaDocument,
@@ -142,7 +160,7 @@ import { createOutgoingTextSender } from "@/whatsapp/outgoing";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-/** The OpenBot agent can take tens of seconds; keep the background work alive. */
+/** The brain can take tens of seconds; keep the background work alive. */
 export const maxDuration = 60;
 
 function config() {
@@ -153,10 +171,8 @@ function config() {
     accessToken: env[SERVER_ENV.whatsappAccessToken],
     phoneNumberId: env[SERVER_ENV.whatsappPhoneNumberId],
     apiVersion: env[SERVER_ENV.whatsappApiVersion],
-    openbotUrl: env[SERVER_ENV.openbotLocalUrl],
-    openbotToken: env[SERVER_ENV.openbotLocalToken],
-    openbotAgentId: env[SERVER_ENV.openbotAgentId],
     reactions: env[SERVER_ENV.sahbiReactions],
+    whatsappNumber: process.env[PUBLIC_ENV.whatsappNumber] ?? "",
   };
 }
 
@@ -189,57 +205,19 @@ export async function POST(request: Request): Promise<Response> {
     accessToken,
     phoneNumberId,
     apiVersion,
-    openbotUrl,
-    openbotToken,
-    openbotAgentId,
     reactions,
+    whatsappNumber,
   } = values;
 
   // Links published during this request: never HEAD-checked right after the
   // KV write (eventual consistency would fake a 404 on a brand-new page).
   const freshPageLinks = new Set<string>();
 
-  // OpenBot is optional: the brain is the main path. On Vercel (or any
-  // serverless host) there is no local OpenBot, so the legacy agent is not
-  // wired and the webhook still works.
-  const openbot = await resolveOpenBotConnection({ url: openbotUrl, token: openbotToken });
   if (!appSecret || !accessToken || !phoneNumberId) {
     return new Response("Server Misconfigured", { status: 503 });
   }
 
-  const agent =
-    openbot && openbotAgentId
-      ? createOpenBotClient({
-          baseUrl: openbot.baseUrl,
-          token: openbot.token,
-          agentId: openbotAgentId,
-          // Design requests (Canva) can take several minutes: wait instead of
-          // abandoning the turn while the agent is still working.
-          timeoutMs: 900_000,
-          // The agent runs one turn at a time: wait for it instead of failing.
-          clearRetries: 12,
-          clearRetryDelayMs: 5_000,
-        })
-      : undefined;
   const meta = { accessToken, phoneNumberId, apiVersion };
-
-  // Legacy fallback only (the brain path never uses it): deliver media the
-  // agent answered with, without letting a failure swallow the text answer.
-  const deliverAgentMedia = createAgentFileDelivery({
-    upload: ({ bytes, mimeType }) => uploadMetaMedia({ bytes, mimeType }, meta),
-    sendImage: ({ to, mediaId, caption }) => sendMetaImage({ to, mediaId, caption }, meta),
-    sendDocument: ({ to, mediaId, filename }) =>
-      sendMetaDocument({ to, mediaId, filename }, meta),
-    resolveFiles: (refs, since) => {
-      const env = getServerEnv();
-      return resolveAgentFiles({
-        refs,
-        root: agentSharedDir(env[SERVER_ENV.openbotSharedDir]),
-        since,
-      });
-    },
-    logger,
-  });
 
   // Long texts and code never travel through WhatsApp as text: they are
   // published on the user's own page and only the link is sent.
@@ -328,8 +306,20 @@ export async function POST(request: Request): Promise<Response> {
       async resolve({ phone, code }) {
         const admin = getSupabaseAdmin();
 
+        // WA.ME-REF is the short conversion ref (wa.me / QR), never an
+        // activation code: answer with the WhatsApp link only. No identity
+        // is linked, no session is opened, no tree slot is touched.
+        if (/^WA\.ME-REF-/i.test(code.trim())) {
+          const digits = (whatsappNumber || DEFAULT_WHATSAPP_NUMBER).replace(/\D/g, "");
+          return [
+            `📲 ${code.toUpperCase()} هو كود تحويل لواتساب (Ref WhatsApp)، موش كود تفعيل.`,
+            `هاك رابط واتساب: https://wa.me/${digits}`,
+            "باش تفعّل محادثتك مع حسابك، ابعثلي كود SAHBI-XXXXXX (تلقاه في www.sahbi.tn).",
+          ].join("\n");
+        }
+
         // Already linked: never mint or redeem a second identity for this
-        // number, just recall its own code.
+        // number, just recall its own invitation code.
         const { data: existing } = await admin
           .from("account_identities")
           .select("account_id")
@@ -341,7 +331,50 @@ export async function POST(request: Request): Promise<Response> {
             .select("referral_code")
             .eq("id", existing.account_id)
             .maybeSingle();
-          return `✅ رقمك مربوط من قبل بحساب Sahbi${mine?.referral_code ? `، وكود الإحالة متاعك: ${mine.referral_code}` : ""}. ما تحتاجش كود جديد 😎`;
+          const myInvite = formatUnifiedCode(mine?.referral_code) ?? mine?.referral_code;
+          return `✅ رقمك مربوط من قبل بحساب Sahbi${myInvite ? `، وكود الدعوة متاعك: ${myInvite}` : ""}. ما تحتاجش كود جديد 😎`;
+        }
+
+        // SAHBI-XXXXXX is the father code (activation + invitation). A legacy
+        // short ref may still arrive as SAHBI-<short body>: it links this
+        // number to the account opened on the site. A legacy WA.ME-REF-8
+        // alias is resolved by the database below, never here.
+        const canonical = formatUnifiedCode(code) ?? code;
+        if (/^SAHBI[-_\s]?[A-Z0-9]{6}$/i.test(code.trim())) {
+          const bare = code.replace(/^SAHBI[-_\s]?/i, "").toUpperCase();
+          const { data: fullCode } = await admin.rpc("resolve_short_code", { p_ref: bare });
+          if (typeof fullCode === "string" && fullCode) {
+            const { error: linkError } = await admin.rpc("link_whatsapp_to_account", {
+              p_phone: phone,
+              p_connect_code_or_ref: fullCode,
+            });
+            if (linkError) {
+              return "Samahni, ma najjamch nkammeel tawwa. A3awed salla, walla zour www.sahbi.tn.";
+            }
+            const { data: linkedRow } = await admin
+              .from("account_identities")
+              .select("account_id")
+              .eq("phone", phone)
+              .maybeSingle();
+            let invite = "";
+            if (linkedRow?.account_id) {
+              const { data: acc } = await admin
+                .from("accounts")
+                .select("referral_code")
+                .eq("id", linkedRow.account_id)
+                .maybeSingle();
+              invite = formatUnifiedCode(acc?.referral_code) ?? acc?.referral_code ?? "";
+            }
+            return [
+              `✅ تفعيل المحادثة تم ! رقمك توا مربوط بحسابك (${code.toUpperCase()}).`,
+              invite
+                ? `كود الدعوة متاعك للـ QR: ${invite} — ابعثو لصحابك باش يربحو نقاط.`
+                : "",
+              "عسلامة 😎 شنوة تحب نعاونك بيه اليوم؟",
+            ]
+              .filter(Boolean)
+              .join("\n");
+          }
         }
 
         // Hosting quota (invite_tree): once a code hosted its 4 children,
@@ -349,35 +382,97 @@ export async function POST(request: Request): Promise<Response> {
         const { data: treeRow } = await admin
           .from("invite_tree")
           .select("code_father_new")
-          .eq("code", code)
+          .eq("code", canonical)
           .maybeSingle();
         if ((treeRow as { code_father_new?: boolean } | null)?.code_father_new === false) {
           return "⚠️ Hatha el code kmel 7assito (4 abna) w ma ynajemch yestadhef abna jdod. Estakhej code jdid men www.sahbi.tn 😎";
         }
 
-        let inviterId: string | null = null;
-        const { data: byReferral } = await admin
-          .from("accounts")
-          .select("id")
-          .eq("referral_code", code)
+        // Website invitation-form code. Until its owner opens an account it
+        // has no account_id: only the owner (same WhatsApp number as the
+        // form) can activate it, which opens the account and links the row.
+        const { data: requestRow } = await admin
+          .from("invitation_requests")
+          .select("account_id, whatsapp")
+          .eq("invite_code", canonical)
           .maybeSingle();
-        if (byReferral) {
-          inviterId = byReferral.id;
-        } else {
-          const { data: byInvit } = await admin
-            .from("invit_codes")
+        const request = requestRow as
+          | { account_id?: string | null; whatsapp?: string | null }
+          | null;
+        if (request && !request.account_id) {
+          const sender = normalizePhone(phone);
+          const stored = normalizePhone(String(request.whatsapp ?? ""));
+          if (!sender.ok || !stored.ok || sender.e164 !== stored.e164) {
+            return "⚠️ Hatha el code mazel ma tfa3elch. Sahb el code lazmel yektebli men nafs raqm el WhatsApp elli ktebou fel site bech yfa3lou, w ba3d tnajem testamlou 😎";
+          }
+          const { error: claimError } = await admin.rpc("open_whatsapp_account", {
+            p_phone: phone,
+            p_referral: null,
+          });
+          if (claimError) {
+            return "Samahni, ma najjamch nkammeel tawwa. A3awed salla, walla zour www.sahbi.tn.";
+          }
+          const { data: linked } = await admin
+            .from("account_identities")
             .select("account_id")
-            .eq("code", code)
+            .eq("phone", phone)
             .maybeSingle();
-          inviterId = byInvit?.account_id ?? null;
+          let myCode = canonical;
+          if (linked?.account_id) {
+            // 0034 unifies the account code with the invitation code.
+            const { data: mine } = await admin
+              .from("accounts")
+              .select("referral_code")
+              .eq("id", linked.account_id)
+              .maybeSingle();
+            if (mine?.referral_code) myCode = formatUnifiedCode(mine.referral_code) ?? mine.referral_code;
+          }
+          return `✅ Code ${canonical} tfa3el ! Ton compte Sahbi tawwa mabni. Ton code d'invit à toi : ${myCode}. Ab3athou l sahbek bech yestafed 😎`;
+        }
+
+        // Single source of truth for every code source: accounts.referral_code,
+        // invit_codes, linked invitation_requests — same resolver as the
+        // database functions (resolve_inviter, 0022/0033).
+        let inviterId: string | null = null;
+        const { data: resolved, error: resolveError } = await admin.rpc("resolve_inviter", {
+          p_referral: canonical,
+        });
+        if (!resolveError) {
+          inviterId = typeof resolved === "string" && resolved.length > 0 ? resolved : null;
+        } else {
+          // Fallback if the RPC is unavailable: same three sources in JS.
+          const { data: byReferral } = await admin
+            .from("accounts")
+            .select("id")
+            .eq("referral_code", canonical)
+            .maybeSingle();
+          if (byReferral) {
+            inviterId = byReferral.id;
+          } else {
+            const { data: byInvit } = await admin
+              .from("invit_codes")
+              .select("account_id")
+              .eq("code", canonical)
+              .maybeSingle();
+            inviterId = byInvit?.account_id ?? null;
+          }
+          if (inviterId === null) {
+            const { data: byRequest } = await admin
+              .from("invitation_requests")
+              .select("account_id")
+              .eq("invite_code", canonical)
+              .not("account_id", "is", null)
+              .maybeSingle();
+            inviterId = byRequest?.account_id ?? null;
+          }
         }
         if (inviterId === null) {
-          return "❌ Hatha el code mouch sahih. Vérifie ton code invit, walla zour www.sahbi.tn bech ta5ou code jdida.";
+          return "❌ Hatha el code mouch sahih. Vérifie ton code SAHBI-XXXXXX, walla zour www.sahbi.tn bech ta5ou code jdida.";
         }
 
         const { data: summary, error } = await admin.rpc("open_whatsapp_account", {
           p_phone: phone,
-          p_referral: code,
+          p_referral: canonical,
         });
         if (error || !summary) {
           return "Samahni, ma najjamch nkammeel tawwa. A3awed salla, walla zour www.sahbi.tn.";
@@ -391,14 +486,14 @@ export async function POST(request: Request): Promise<Response> {
         if (myAccountId !== null && myAccountId === inviterId) {
           return "⚠️ Hatha codek enti ! Ab3athou l sahbek bech ywali sahbek 😎";
         }
-        let myCode = code;
+        let myCode = canonical;
         if (myAccountId !== null) {
           const { data: mine } = await admin
             .from("accounts")
             .select("referral_code")
             .eq("id", myAccountId)
             .maybeSingle();
-          if (mine?.referral_code) myCode = mine.referral_code;
+          if (mine?.referral_code) myCode = formatUnifiedCode(mine.referral_code) ?? mine.referral_code;
         }
         return `✅ Accepté ! Ton compte Sahbi est lié à ton code d'invit. Ton code à toi : ${myCode}. Ab3athouli message bech nabdaou 😎`;
       },
@@ -463,15 +558,19 @@ export async function POST(request: Request): Promise<Response> {
     },
     // Image requests: draw the picture and send it as a real WhatsApp
     // image. Null means "not an image request", so the text paths answer.
-    imageReply: async ({ phone, text }) => {
+    imageReply: async ({ phone, text, image: sourceImage }) => {
       // An analysed file is text to read, never an image-generation request.
       if (text.startsWith("[file] ")) return null;
       // "اعمللي صفحة فيها صورة" is a page, not an image.
-      if (parseWebRequest(text)?.kind === "page") return null;
-      const intent = parseImageRequest(text);
+      if (!sourceImage && parseWebRequest(text)?.kind === "page") return null;
+      // With an attached image, an edit command is img2img; a generate
+      // command uses the image as reference (text + image together).
+      const editIntent = sourceImage ? parseImageEditRequest(text) : null;
+      const intent = editIntent ?? parseImageRequest(text);
       if (!intent) return null;
+      const startedAt = Date.now();
 
-      // Standard images are Free (a normal credit cost); HD is a paid perk.
+      // Standard images are Free (1 credit); 2K HD is a paid perk (2 credits).
       const account = await accountContext(phone);
       const hd = wantsHighResolution(text);
       const imageCost = hd ? IMAGE_CREDIT_COSTS.hd : IMAGE_CREDIT_COSTS.standard;
@@ -490,22 +589,25 @@ export async function POST(request: Request): Promise<Response> {
       const remember = async (): Promise<void> => {};
 
       if (intent.kind === "needs_prompt") {
-        const reply = "شنوة تحب نرسملك؟ وصفلي الصورة شوية 😎";
+        const reply = sourceImage
+          ? "شنوة تحب نبدّلها؟ وصّفلي التعديل اللي تحب عليه 😎"
+          : "شنوة تحب نرسملك؟ وصفلي الصورة شوية 😎";
         await remember();
         return { kind: "text", text: reply };
       }
 
       // The image model understands precise English far better than a
-      // one-line darja description: expand it first, keep the raw text
-      // when that call fails.
+      // one-line darja description: expand it first, keep the raw text when
+      // that call fails. Kept short (8s) to protect response time.
       let prompt = intent.prompt;
       try {
         const expanded = await generateTextWithFallback("drafting", {
-          systemPrompt:
-            "You write prompts for an image generator. The user describes an image in any language (often Tunisian Arabic). Reply with ONE detailed English prompt that depicts exactly what they asked: subject, setting, style, colors, lighting, composition. If it is about Sahbi, its logo or its mascot, keep the fixed brand identity: a golden-yellow friendly robot with a dark screen face on a bright yellow circle, working on a laptop. Never answer the request yourself and never add explanations or quotes.",
+          systemPrompt: sourceImage
+            ? "You write prompts for an image editor model. The user sends an image with an instruction in any language (often Tunisian Arabic). Reply with ONE clear English editing instruction describing exactly what to change, remove, add or restyle on the attached image while keeping the rest unchanged: subject, style, colors, lighting. If it is about Sahbi, its logo or its mascot, keep the fixed brand identity: a golden-yellow friendly robot with a dark screen face on a bright yellow circle, working on a laptop. Never answer the request yourself and never add explanations or quotes."
+            : "You write prompts for an image generator. The user describes an image in any language (often Tunisian Arabic). Reply with ONE detailed English prompt that depicts exactly what they asked: subject, setting, style, colors, lighting, composition. If it is about Sahbi, its logo or its mascot, keep the fixed brand identity: a golden-yellow friendly robot with a dark screen face on a bright yellow circle, working on a laptop. Never answer the request yourself and never add explanations or quotes.",
           history: [],
           userMessage: intent.prompt,
-          timeoutMs: 15_000,
+          timeoutMs: 8_000,
         });
         const cleaned = expanded.text.replace(/\s+/g, " ").trim();
         if (cleaned.length > 0) prompt = cleaned.slice(0, 800);
@@ -517,10 +619,11 @@ export async function POST(request: Request): Promise<Response> {
         // Canva is connected per user through Composio (their own account,
         // executed by the agent tools). Never a shared/global token here:
         // WhatsApp image requests use the built-in generator only.
-        const image = await generateImage({
+        const generated = await generateImage({
           prompt,
           quality: hd ? "hd" : "standard",
-          timeoutMs: 45_000,
+          timeoutMs: 35_000,
+          ...(sourceImage ? { image: sourceImage } : {}),
         });
         // The image exists: charge its fixed cost, never block the send.
         if (account) {
@@ -534,15 +637,24 @@ export async function POST(request: Request): Promise<Response> {
             // Billing must never lose the image.
           }
         }
+        logger.info("whatsapp.image_generated", {
+          mode: sourceImage ? "img2img" : "txt2img",
+          quality: hd ? "hd" : "standard",
+          durationMs: Date.now() - startedAt,
+          bytes: generated.bytes.byteLength,
+        });
         await remember();
         return {
           kind: "image",
-          bytes: image.bytes,
-          mimeType: image.mimeType,
-          caption: hd ? "هاك الصورة HD 😎 (−5 نقاط)" : "هاك الصورة 😎 (−2 نقاط)",
+          bytes: generated.bytes,
+          mimeType: generated.mimeType,
+          caption: hd ? "هاك الصورة HD 😎 (−2 نقاط)" : "هاك الصورة 😎 (−1 نقطة)",
         };
       } catch (error) {
         logger.warn("whatsapp.image_generation_failed", {
+          mode: sourceImage ? "img2img" : "txt2img",
+          quality: hd ? "hd" : "standard",
+          durationMs: Date.now() - startedAt,
           error: error instanceof Error ? error.message : String(error),
         });
         const reply = pickVariant(IMAGE_FAILURE_REPLIES);
@@ -555,26 +667,66 @@ export async function POST(request: Request): Promise<Response> {
       // Plan + balance of this WhatsApp number, read once and reused by the
       // gates below (null when the account layer is unavailable).
       const account = await accountContext(phone);
+      const botConfig = await getBotConfig();
 
       // The database is the only memory: the inbound message was recorded by
       // the webhook core and the sender records the outbound one with its
       // Meta id. Nothing is written to local files anymore.
-      const finish = async (reply: string): Promise<string> => {
-        if (!needsExternalPage(reply)) return reply;
-        const startedAt = Date.now();
-        try {
-          return `✅ هاك الصفحة كاملة:\n${await publishTextPage(phone, reply)}`;
-        } catch (error) {
-          logger.warn("whatsapp.long_answer_publish_failed", {
-            tool: "publishTextPage",
-            durationMs: Date.now() - startedAt,
-            error: error instanceof Error ? error.message : String(error),
-          });
-          return pickVariant(PUBLISH_FAILURE_REPLIES);
+      const finish = async (
+        reply: string,
+        options?: { skipPromo?: boolean },
+      ): Promise<string> => {
+        const stripped = stripLeakedToolTraces(reply);
+        let out = stripped.length > 0 ? stripped : TOOL_TRACE_FALLBACK;
+        if (needsExternalPage(out)) {
+          const startedAt = Date.now();
+          try {
+            out = `✅ هاك الصفحة كاملة:\n${await publishTextPage(phone, out)}`;
+          } catch (error) {
+            logger.warn("whatsapp.long_answer_publish_failed", {
+              tool: "publishTextPage",
+              durationMs: Date.now() - startedAt,
+              error: error instanceof Error ? error.message : String(error),
+            });
+            out = pickVariant(PUBLISH_FAILURE_REPLIES);
+          }
         }
+        // Announcement footer: appended deterministically at the END of this
+        // reply, inside parentheses, at most once every 24 h per user. It is
+        // never sent on its own and never blocks or breaks a reply.
+        if (!options?.skipPromo && out.trim().length > 0) {
+          try {
+            const promo = activePromo(promoFieldsFromCopy(botCopy(botConfig)));
+            if (promo) {
+              const memory = createSupabaseMemoryService();
+              const promoUser = await memory.accounts.getOrCreateByPhone(phone);
+              const last = await memory.preferences
+                .get(promoUser.id, PROMO_LAST_SHOWN_PREF_KEY)
+                .catch(() => null);
+              if (shouldShowPromo(last?.value)) {
+                const stamped = await memory.preferences
+                  .set(promoUser.id, PROMO_LAST_SHOWN_PREF_KEY, new Date().toISOString())
+                  .then(() => true)
+                  .catch(() => false);
+                if (stamped) out = `${out.trimEnd()}\n\n${promoFooter(promo)}`;
+              }
+            }
+          } catch {
+            // Promo must never break the reply.
+          }
+        }
+        return out;
       };
 
       const memoryCommand = parseMemoryCommand(text);
+
+      // The announcement invites the user to reply "1" for details. Answer
+      // deterministically while the announcement is active, even at zero
+      // credits, without appending the announcement footer a second time.
+      if (isPromoInfoRequest(text)) {
+        const promo = activePromo(promoFieldsFromCopy(botCopy(botConfig)));
+        if (promo) return finish(promoInfoReply(promo), { skipPromo: true });
+      }
 
       // Balance gate, FIRST: at zero credits every reply is blocked, including
       // the deterministic fast paths (friendship, reminders, memory...).
@@ -760,6 +912,56 @@ export async function POST(request: Request): Promise<Response> {
         );
       }
 
+      // Recurring reminders and routines ("فكرني كل يوم الساعة 10",
+      // "ذكرني كل 3 أيام...", "نبهني وقت الصلاة"): resolved deterministically
+      // before the one-off parser so they never collapse into a single job.
+      const recurring = parseRecurrenceRequest(text);
+      if (recurring) {
+        if (recurring.kind === "needs_time") {
+          const subject =
+            recurring.title && recurring.title !== DEFAULT_REMINDER_TITLE
+              ? `«${recurring.title}» `
+              : "";
+          return finish(
+            `باهي، ${subject}${recurring.repeatLabel}. الساعة قداش بالضبط بتوقيت تونس؟ قولي مثلاً: «${recurring.repeatLabel} الساعة 10» 😎`,
+          );
+        }
+        let created;
+        try {
+          created = await createRecurringTask({
+            phone,
+            title: recurring.title,
+            rule: recurring.rule,
+            source: "whatsapp:fast",
+          });
+        } catch (error) {
+          logger.warn("whatsapp.recurring_create_failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return finish(
+            "سامحني، ما نجّمتش نسجّل التذكير المتكرر توة. عاود جرّب بعد شوية 🙏",
+          );
+        }
+        await recordAction({
+          userId: created.task.user_id,
+          kind: ACTION_KINDS.task,
+          summary: `أنشأت تذكير متكرر: ${recurring.title}`,
+          tool: "createRecurringTask",
+          result: {
+            recurrenceId: created.recurrenceId,
+            rule: created.task.rule,
+            firstRunAt: created.firstRunAt,
+          },
+        });
+        const subject =
+          recurring.title !== DEFAULT_REMINDER_TITLE && recurring.title !== "الصلاة"
+            ? `: ${recurring.title}`
+            : "";
+        return finish(
+          `✅ باهي، سجّلت ${recurring.description}${subject}. أول تذكير ${formatReminderTime(new Date(created.firstRunAt))} بتوقيت تونس 😎 باش تقدر تلغيه وقت ما تحب.`,
+        );
+      }
+
       // Reminder requests ("فكرني بعد 5 دقائق", "rappel dans 2 heures"):
       // resolved deterministically, then stored as a commitment plus a
       // durable reminder job. No model call, so it cannot deny the feature.
@@ -832,6 +1034,7 @@ export async function POST(request: Request): Promise<Response> {
           const name = allPrefs.find((pref) => pref.key === "profile:name")?.value;
           const memos = allPrefs.filter((pref) => pref.key.startsWith("memo:"));
           const open = await memory.commitments.list(user.id, { status: "open" });
+          const routines = await listRecurringTasks(phone).catch(() => []);
           const lines = [
             name ? `🙋 نعرفك: ${name}` : "",
             memos.length > 0
@@ -846,6 +1049,12 @@ export async function POST(request: Request): Promise<Response> {
                   )
                   .join("\n")}`
               : "📌 ما فمّاش مهام مفتوحة.",
+            routines.length > 0
+              ? `🔁 تذكيرات متكررة:\n${routines
+                  .slice(0, 8)
+                  .map((routine, i) => `${i + 1}. ${routine.title} — ${describeRecurrence(routine.rule)}`)
+                  .join("\n")}`
+              : "",
           ].filter(Boolean);
           return finish(lines.join("\n\n"));
         }
@@ -892,10 +1101,13 @@ export async function POST(request: Request): Promise<Response> {
         // user numbered one (same order as the tasks list).
         const open = await memory.commitments.list(user.id, { status: "open" });
         if (memoryCommand.all) {
-          // Explicit "احذفهم/فسخهم": every open task, and never a silent
-          // no-op pretending it was done.
+          // Explicit "احذفهم/فسخهم": every open task and recurring routine,
+          // and never a silent no-op pretending it was done.
           await clearPendingReminder(phone).catch(() => {});
-          if (open.length === 0) return finish("ما فمّاش تذكيرات مفتوحة نحذفهم.");
+          const cancelledRoutines = await cancelAllRecurringTasks(user.id).catch(() => 0);
+          if (open.length === 0 && cancelledRoutines === 0) {
+            return finish("ما فمّاش تذكيرات مفتوحة نحذفهم.");
+          }
           for (const item of open) {
             await memory.commitments.update(user.id, item.id, { status: "cancelled" });
             await admin
@@ -906,8 +1118,12 @@ export async function POST(request: Request): Promise<Response> {
             // Follow-up cycles are keyed by target, not commitment_id.
             await cancelFollowUpJobs({ kind: "commitment", id: item.id }).catch(() => 0);
           }
+          const counts = [
+            open.length > 0 ? `${open.length} تذكير` : "",
+            cancelledRoutines > 0 ? `${cancelledRoutines} تذكير متكرر` : "",
+          ].filter(Boolean);
           return finish(
-            `✅ حذفت ${open.length} تذكير: ${open.map((item) => `«${item.title}»`).join("، ")}`,
+            `✅ حذفت ${counts.join(" و")}${open.length > 0 ? `: ${open.map((item) => `«${item.title}»`).join("، ")}` : ""}`,
           );
         }
         if (open.length === 0) return finish("ما عندك حتى مهمة مفتوحة توة.");
@@ -1012,7 +1228,10 @@ export async function POST(request: Request): Promise<Response> {
           const html = normalizeGeneratedHtml(generated.text);
           if (html.length > 1_400_000) throw new Error("page too large");
           const baseUrl = last.baseUrl ?? myPagesBaseUrl();
-          await publishPage({
+          // In-place edit: SAME slug goes to /cloud/_publish (KV overwrite),
+          // and the stored row keeps the URL that really answers. The slug is
+          // never regenerated, so the link does not change.
+          const published = await publishPage({
             html,
             kind: "page",
             slug: last.slug,
@@ -1021,21 +1240,21 @@ export async function POST(request: Request): Promise<Response> {
           });
           await trackPage({
             userId: user.id,
-            slug: last.slug,
+            slug: published.slug,
             kind: "page",
             title: last.title,
-            url: last.url,
+            url: published.url,
             html,
-            baseUrl,
+            baseUrl: published.baseUrl,
           });
           await recordAction({
             userId: user.id,
             kind: ACTION_KINDS.page,
-            summary: `عدّلت صفحتك: ${last.url}`,
+            summary: `عدّلت صفحتك: ${published.url}`,
             tool: "page_edit",
-            result: { url: last.url, slug: last.slug },
+            result: { url: published.url, slug: published.slug },
           });
-          return finish(`✅ عدّلت صفحتك:\n${last.url}\nالرابط نفسه ما تبدّلش.`);
+          return finish(`✅ عدّلت صفحتك:\n${published.url}\nالرابط نفسه ما تبدّلش.`);
         } catch (error) {
           logger.warn("whatsapp.page_edit_failed", {
             tool: "page_edit",
@@ -1162,8 +1381,8 @@ export async function POST(request: Request): Promise<Response> {
         return null;
       }
 
-      // Design requests: the OpenBot agent has the Canva tools (create,
-      // resize, export designs), the fast path does not.
+      // Design requests need the brain's Canva tools (create, resize, export
+      // designs), which this deterministic fast path does not have.
       if (/(صمم|تصميم|ديزاين|\bdesign\b|\bposter\b|\baffiche\b|\bflyer\b|\blogo\b)/i.test(text)) {
         return null;
       }
@@ -1196,7 +1415,7 @@ export async function POST(request: Request): Promise<Response> {
           .maybeSingle();
         if (!ident) {
           return finish(
-            "رقمك مازال موش مربوط بحساب Sahbi. ابعثلي كود دعوة invite: SAHBI-XXXXXX ولا كود ref، ونربطك فوراً 😎",
+            "رقمك مازال موش مربوط بحساب Sahbi. ابعثلي كود التفعيل SAHBI-XXXXXX (تلقاه في صفحة «حسابي»). كود WA.ME-REF-XXXXXX هو تحويل لواتساب فقط، ما يربطش الحساب 😎",
           );
         }
         const { data: accountRow } = await admin
@@ -1205,8 +1424,10 @@ export async function POST(request: Request): Promise<Response> {
           .eq("id", ident.account_id)
           .maybeSingle();
         const plan = (accountRow?.plan as AccountPlan | null) ?? "free";
+        const myInvite =
+          formatUnifiedCode(accountRow?.referral_code) ?? accountRow?.referral_code ?? "—";
         return finish(
-          `✅ رقمك مربوط بحسابك Sahbi.\n• الرصيد: *${accountRow?.credits ?? 0} نقطة*\n• كود الإحالة: ${accountRow?.referral_code ?? "—"}\n• الخطة: ${PLAN_DEFINITIONS[plan].name}`,
+          `✅ رقمك مربوط بحسابك Sahbi.\n• الرصيد: *${accountRow?.credits ?? 0} نقطة*\n• كود الدعوة: ${myInvite}\n• الخطة: ${PLAN_DEFINITIONS[plan].name}`,
         );
       }
 
@@ -1263,6 +1484,9 @@ export async function POST(request: Request): Promise<Response> {
           | { to?: string; subject?: string; body?: string }
           | null;
         if (approval && email?.to) {
+          if (!canUseFeature(account?.plan ?? user.plan ?? "free", "account-linking")) {
+            return finish(await lockedText("account-linking"));
+          }
           await admin
             .from("action_approvals")
             .update({ status: "approved", resolved_at: new Date().toISOString() })
@@ -1316,26 +1540,44 @@ export async function POST(request: Request): Promise<Response> {
         const user = await memory.accounts.getOrCreateByPhone(phone);
         const approvals = createSupabaseApprovalService();
         const pending = await approvals.findPending(user.id).catch(() => null);
-        const payload = (pending?.action_payload ?? null) as
-          | { tool?: string; toolSlug?: string; arguments?: Record<string, unknown> }
-          | null;
-        if (pending && payload?.tool === "sahbi_app_execute" && payload.toolSlug) {
+        const payload = pending?.action_payload ?? null;
+        const action = extractComposioApproval(payload);
+        if (pending && action) {
+          if (!canUseFeature(account?.plan ?? user.plan ?? "free", "account-linking")) {
+            await approvals.resolve(user.id, pending.approval_id, "rejected").catch(() => null);
+            return finish(await lockedText("account-linking"));
+          }
           await approvals.resolve(user.id, pending.approval_id, "approved").catch(() => null);
           const result = await callTool("sahbi_app_execute", {
             phone,
-            toolSlug: payload.toolSlug,
-            arguments: payload.arguments ?? {},
+            toolSlug: action.toolSlug,
+            arguments: action.args,
             confirm: true,
           });
           const text = result.content.map((part) => part.text).join("\n");
-          const failed = Boolean(result.isError);
+          let parsed: unknown = null;
+          try {
+            parsed = JSON.parse(text);
+          } catch {
+            // plain error text from the tool handler
+          }
+          const summary =
+            parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+              ? summarizeAppResult(action.toolSlug, parsed)
+              : {
+                  ok: !result.isError,
+                  text:
+                    text.replace(/[{}]/g, " ").replace(/\s+/g, " ").trim().slice(0, 280) ||
+                    "خطأ غير معروف",
+                };
+          const failed = Boolean(result.isError) || !summary.ok;
           // Resolve the pending ledger row instead of duplicating it.
           const { data: updated } = await admin
             .from("action_logs")
             .update({
               status: failed ? "failed" : "completed",
               result: failed ? null : text.slice(0, 2000),
-              error: failed ? text.slice(0, 400) : null,
+              error: failed ? summary.text.slice(0, 400) : null,
               completed_at: new Date().toISOString(),
             })
             .eq("approval_id", pending.approval_id)
@@ -1346,25 +1588,24 @@ export async function POST(request: Request): Promise<Response> {
               userId: user.id,
               kind: ACTION_KINDS.appExecute,
               status: failed ? "failed" : "completed",
-              summary: `نفّذت ${payload.toolSlug} بعد تأكيدك`,
-              tool: payload.toolSlug,
-              payload: payload.arguments ?? {},
+              summary: `نفّذت ${action.toolSlug} بعد تأكيدك`,
+              tool: action.toolSlug,
+              payload: action.args,
               result: failed ? null : text.slice(0, 2000),
-              error: failed ? text.slice(0, 400) : null,
+              error: failed ? summary.text.slice(0, 400) : null,
               approvalId: pending.approval_id,
             });
           }
-          return finish(
-            failed
-              ? `❌ ما نجحتش: ${text.slice(0, 280)}`
-              : `✅ تنفّذت: ${text.slice(0, 800)}`,
-          );
+          return finish(failed ? `❌ ${summary.text}` : `✅ ${summary.text}`);
         }
       }
 
       if (wantsEmail && emailAddress) {
         const memory = createSupabaseMemoryService();
         const user = await memory.accounts.getOrCreateByPhone(phone);
+        if (!canUseFeature(account?.plan ?? user.plan ?? "free", "account-linking")) {
+          return finish(await lockedText("account-linking"));
+        }
         let connected = false;
         try {
           const summary = await searchAppTools({
@@ -1382,9 +1623,19 @@ export async function POST(request: Request): Promise<Response> {
         }
         if (!connected) {
           try {
-            const link = await connectAppToolkit({ userId: user.id, toolkit: "gmail" });
+            const connectUrl = await connectAppToolkit({ userId: user.id, toolkit: "gmail" });
+            // Never show the third-party connect URL: a branded page holds
+            // it as the button target, and the pending marker lets «تم»
+            // verify the real Composio status afterwards.
+            const connectPageUrl = await publishConnectPage({
+              phone,
+              provider: "gmail",
+              connectUrl,
+            });
+            freshPageLinks.add(connectPageUrl);
+            await savePendingIntegration(phone, "gmail").catch(() => {});
             return finish(
-              `باش نبعث بريد من حسابك، لازم تربط Gmail أولاً:\n${link}\nمن بعد ما تكمّل التصريح ارجع و اطلب الإرسال من جديد.`,
+              `باش نبعث بريد من حسابك، لازم تربط Gmail أولاً:\n${connectPageUrl}\nمن بعد ما تكمّل التصريح قلّي «تم» باش نتأكد، ولا عاود اطلب الإرسال.`,
             );
           } catch {
             return finish("ما نجمتش ننشئ رابط الربط توة 🙏 عاود بعد شوية.");
@@ -1431,10 +1682,11 @@ export async function POST(request: Request): Promise<Response> {
         }
       }
       if (integRequest) {
-        if (account && !canUseFeature(account.plan, "account-linking")) {
+        if (!canUseFeature(account?.plan ?? "free", "account-linking")) {
           return finish(await lockedText("account-linking"));
         }
         const { provider, action } = integRequest;
+        const label = integrationLabel(provider);
         const linkedRows = await listLinkedIntegrations(phone).catch(() => []);
         const linked = linkedRows.find((row) => row.provider === provider);
 
@@ -1447,28 +1699,28 @@ export async function POST(request: Request): Promise<Response> {
             await clearPendingIntegration(phone).catch(() => {});
             return finish(
               res.newlyLinked
-                ? `✅ تأكدت من Composio: ${provider} مربوط بحسابك توة. علاوة الربط +35 تعطات مرة وحدة.`
-                : `✅ ${provider} مربوط بحسابك منذ ${res.createdAt.slice(0, 10)}. علاوة الربط تعطات قبل مرة وحدة.`,
+                ? `✅ تأكدت من Composio: ${label} مربوط بحسابك توة. علاوة الربط +35 تعطات مرة وحدة.`
+                : `✅ ${label} مربوط بحسابك منذ ${res.createdAt.slice(0, 10)}. علاوة الربط تعطات قبل مرة وحدة.`,
             );
           }
           if (res.reason === "expired") {
             await clearPendingIntegration(phone).catch(() => {});
             return finish(
-              `التفويض متاع ${provider} انتهى (expired) بلا ما تكمّل. اطلب رابط جديد: «اربط ${provider}» وكمّل التصريح بسرعة، الرابط صالح لدقائق فقط.`,
+              `التفويض متاع ${label} انتهى بلا ما تكمّل. اطلب رابط جديد: «اربط ${label}» وكمّل التصريح بسرعة، الرابط صالح لدقائق فقط.`,
             );
           }
           return finish(
             res.reason === "not_connected"
-              ? `ما تأكدتش: ${provider} ما زال موش مربوط. يمكن ما كمّلتش التصريح، ولا الرابط انتهت صلاحيته. اطلب رابط جديد: «اربط ${provider}».`
+              ? `ما تأكدتش: ${label} ما زال موش مربوط. يمكن ما كمّلتش التصريح، ولا الرابط انتهت صلاحيته. اطلب رابط جديد: «اربط ${label}».`
               : res.reason === "composio_unavailable"
                 ? `ما نجمتش نتحقق من Composio توة. عاود جرّب بعد شوية 🙏`
-                : `ما لقيتش حساب Sahbi مربوط بالرقم هذا. ابعث رسالة عادية أولاً ثم عاود: «اربط ${provider}».`,
+                : `ما لقيتش حساب Sahbi مربوط بالرقم هذا. ابعث رسالة عادية أولاً ثم عاود: «اربط ${label}».`,
           );
         }
 
         if (linked) {
           return finish(
-            `✅ ${provider} مربوط بحسابك منذ ${linked.createdAt.slice(0, 10)}. علاوة الربط تعطات قبل مرة وحدة.`,
+            `✅ ${label} مربوط بحسابك منذ ${linked.createdAt.slice(0, 10)}. علاوة الربط تعطات قبل مرة وحدة.`,
           );
         }
 
@@ -1489,11 +1741,13 @@ export async function POST(request: Request): Promise<Response> {
           freshPageLinks.add(connectPageUrl);
           await savePendingIntegration(phone, provider).catch(() => {});
           return finish(
-            `باش نربط ${provider} بحسابك، افتح الرابط هذا واعمل التصريح:\n${connectPageUrl}\nالرابط صالح لدقائق فقط. من بعد ما تكمل، ارجع قلّي "تم" باش نتأكد ونعطيك علاوة الربط +35.`,
+            `باش نربط ${label} بحسابك، افتح الرابط هذا واعمل التصريح:\n${connectPageUrl}\nالرابط صالح لدقائق فقط. من بعد ما تكمل، ارجع قلّي "تم" باش نتأكد ونعطيك علاوة الربط +35.`,
           );
         } catch {
           return finish(
-            `ربط ${provider} ما هوش جاهز توة. عاود بعد شوية ولا اختار تطبيق آخر: ${INTEGRATION_PROVIDERS.join(", ")}.`,
+            `ربط ${label} ما هوش جاهز توة. عاود بعد شوية ولا اختار تطبيق آخر من القائمة:\n${INTEGRATION_PROVIDERS.map(
+              (item) => `• ${INTEGRATION_LABELS[item]}`,
+            ).join("\n")}`,
           );
         }
       }
@@ -1501,11 +1755,14 @@ export async function POST(request: Request): Promise<Response> {
       // Linking words without a provider and without a pending link:
       // answer deterministically instead of letting the model invent one.
       if (mentionsLinking(text)) {
-        if (account && !canUseFeature(account.plan, "account-linking")) {
+        if (!canUseFeature(account?.plan ?? "free", "account-linking")) {
           return finish(await lockedText("account-linking"));
         }
+        const supported = INTEGRATION_PROVIDERS.map(
+          (item) => `• ${INTEGRATION_LABELS[item]}: ${INTEGRATION_SERVICES[item]}`,
+        ).join("\n");
         return finish(
-          `باش نربطلك تطبيق، قولي اسمه: ${INTEGRATION_PROVIDERS.join(", ")}.\nمثال: «اربط Canva». وأنا نتأكد من الحالة الحقيقية في Composio قبل ما نقلّك مربوط.`,
+          `باش نربطلك تطبيق، اكتب اسمه مع «اربط» (مثلاً «اربط Canva»). هاذي التطبيقات المتاحة توة:\n${supported}\nبعد ما تكمّل التصريح قلّي «تم» باش نتأكد من الحالة الحقيقية في Composio.`,
         );
       }
 
@@ -1526,7 +1783,6 @@ export async function POST(request: Request): Promise<Response> {
       // One composition point (`src/whatsapp/brain-turn.ts`): unified prompt,
       // routed Tunisian skills, live Tunis clock, durable memory and the
       // short-follow-up pointer. Unit tested without Meta/Gemini.
-      const botConfig = await getBotConfig();
       const copy = botCopy(botConfig);
       // Distilled lessons (migration 0031). Disabled by default: the helper
       // returns null immediately unless SAHBI_LEARNING_ENABLED=true, and the
@@ -1545,7 +1801,7 @@ export async function POST(request: Request): Promise<Response> {
         channel: "whatsapp",
       });
       // ONE brain: native function calling + internal tools + the durable
-      // context assembled just above. No shared OpenBot chat, no context wipe,
+      // context assembled just above. No shared chat, no context wipe,
       // no second "fast" path that answers without memory. Each model round
       // goes through the key chain; attempts feed the billing label.
       const aiAttempts: AiAttempt[] = [];
@@ -1604,12 +1860,11 @@ export async function POST(request: Request): Promise<Response> {
         },
       });
 
-      // finish() may replace the answer with a published page link: return
-      // exactly what was decided, so the sender never publishes twice.
-      let finalReply = await finish(result.text);
-
       // Bill the tokens on the same spine as the agent tools, then warn when
-      // the balance gets low (or just ran out).
+      // the balance gets low (or just ran out). The low-credit warning is
+      // part of the answer BEFORE finish() appends the announcement footer,
+      // so the announcement always stays the very last block.
+      let answerText = result.text;
       try {
         const { data: ident } = await admin
           .from("account_identities")
@@ -1626,17 +1881,22 @@ export async function POST(request: Request): Promise<Response> {
           const left = billed.summary.account.credits;
           const threshold = botConfigNumber(botConfig, "weights.low_credit_threshold", 10);
           if (left <= threshold) {
-            const copy = botCopy(botConfig);
+            const billingCopy = botCopy(botConfig);
             const warning =
               left < 1
-                ? copy.outOfCredits
-                : fillTemplate(copy.lowCredits ?? "", { credits: left });
-            if (warning) finalReply = `${finalReply}\n\n${warning}`;
+                ? billingCopy.outOfCredits
+                : fillTemplate(billingCopy.lowCredits ?? "", { credits: left });
+            if (warning) answerText = `${answerText}\n\n${warning}`;
           }
         }
       } catch {
         // Billing must never block the reply.
       }
+
+      // finish() may replace the answer with a published page link and always
+      // appends the announcement footer last: return exactly what was decided,
+      // so the sender never publishes twice.
+      const finalReply = await finish(answerText);
 
       // Learning signals are written after the answer is ready, through
       // waitUntil: the person never waits for the database. Disabled by
@@ -1722,19 +1982,62 @@ export async function POST(request: Request): Promise<Response> {
           return `ما نجمش نقرا الملف «${filename ?? mimeType}» توة. نقرا PDF, JPG, PNG, TXT. حوّلو PDF ولا ابعت النص.`;
         }
 
-        const prompt = [
-          caption
-            ? `المستخدم بعث الملف وكتب: ${caption}. ركّز على هذا الطلب قبل أي استخراج تلقائي.`
-            : "",
-          "اقرا الوثيقة بكل دقة.",
-          "الأولوية لما يطلبه المستخدم من الوثيقة (تلخيص، استخراج، جواب، مراجعة)، ثم زيد اقتراحا مفيدا قصيرا.",
-          "ما تعملش أي تذكير من تلقاء نفسك: التذكير يقترح فقط وينتظر موافقة المستخدم.",
-          "إذا كانت فاتورة (ماء، كهرباء، هاتف، إنترنت، فاتورة عميل): استخرج نوع الخدمة والمزوّد والمبلغ وآخر أجل للخلاص ورقم الفاتورة.",
-          "إذا كانت محاضرة أو ملاحظات: لخّصها في نقاط قصيرة واستخرج المواعيد المهمة.",
-          "جاوب بالدارجة التونسية، قصير ومنظم.",
-          'في آخر الرد أضف سطراً وحيداً JSON بالضبط بالشكل: {"kind":"bill|invoice|lecture|other","provider":null,"amount":null,"due_date":null}',
-          "استعمل null كي ما تلقاش القيمة، وما تخترعش أرقام ولا تواريخ.",
-        ]
+        // Last messages give the picture its meaning in the conversation
+        // ("هاذي نفسها اللي حكينا عليها"...), only this sender's history.
+        let recentBlock = "";
+        try {
+          const memory = createSupabaseMemoryService();
+          const user = await memory.accounts.getOrCreateByPhone(phone);
+          const recent = await createSupabaseContextStore().recentMessages(
+            user.id,
+            CONTEXT_MESSAGE_LIMIT,
+          );
+          const lines = recent
+            .filter((row) => typeof row.content === "string" && row.content.trim().length > 0)
+            .map(
+              (row) =>
+                `${row.role === "assistant" ? "الصاحب" : "المستخدم"}: ${row.content
+                  .replace(/\s+/g, " ")
+                  .trim()
+                  .slice(0, 260)}`,
+            );
+          if (lines.length > 0) recentBlock = lines.join("\n");
+        } catch {
+          // Context is a bonus, never a blocker for reading the media.
+        }
+
+        const prompt = (
+          isImage
+            ? [
+                "الصورة لي بعثها المستخدم هي رسالة عادية في المحادثة، موش بالضرورة وثيقة ولا فاتورة.",
+                caption
+                  ? `المستخدم كتب معاها: ${caption}. جاوب على قصده من الصورة.`
+                  : "المستخدم بعث صورة بلا نص: افهم شنوة يحب يوصل بيه ولا يسأل عليه.",
+                recentBlock ? `سياق آخر رسائل المحادثة (من الأقدم للأحدث):\n${recentBlock}` : "",
+                "افهم محتوى الصورة واربطها بسياق المحادثة، وجاوب بالدارجة التونسية، قصير ومنظم، كأنك تحكي مع صاحبك.",
+                "إذا كانت الصورة خارج سياق المحادثة (صورة غريبة، ميم، منتج، لقطة...) تعامل معها بذكاء: علّق على اللي فيها واربطها بالسياق إذا كان مناسباً، وإلا اسأل سؤال قصير ومفيد.",
+                "إذا كانت الصورة فعلاً فاتورة ولا وثيقة إدارية (ماء، كهرباء، هاتف، إنترنت، فاتورة عميل) وقتها فقط استخرج نوع الخدمة والمزوّد والمبلغ وآخر أجل للخلاص ورقم الفاتورة.",
+                "إذا كانت الصورة فيها نص (محاضرة، ملاحظات، لافتة...) لخّص المهم في نقاط قصيرة.",
+                "ما تعملش أي تذكير من تلقاء نفسك: التذكير يقترح فقط وينتظر موافقة المستخدم.",
+                "ما تخترعش أرقام ولا تواريخ ولا تفاصيل موش موجودة.",
+                'في آخر الرد أضف سطراً وحيداً JSON بالضبط بالشكل: {"kind":"bill|invoice|lecture|other|chat","provider":null,"amount":null,"due_date":null}',
+                "استعمل kind=chat للأحاديث والصور العادية، وkind=bill أو invoice فقط إذا كانت الصورة فاتورة حقيقية.",
+              ]
+            : [
+                caption
+                  ? `المستخدم بعث الملف وكتب: ${caption}. ركّز على هذا الطلب قبل أي استخراج تلقائي.`
+                  : "",
+                recentBlock ? `سياق آخر رسائل المحادثة (من الأقدم للأحدث):\n${recentBlock}` : "",
+                "اقرا الوثيقة بكل دقة.",
+                "الأولوية لما يطلبه المستخدم من الوثيقة (تلخيص، استخراج، جواب، مراجعة)، ثم زيد اقتراحا مفيدا قصيرا.",
+                "ما تعملش أي تذكير من تلقاء نفسك: التذكير يقترح فقط وينتظر موافقة المستخدم.",
+                "إذا كانت فاتورة (ماء، كهرباء، هاتف، إنترنت، فاتورة عميل): استخرج نوع الخدمة والمزوّد والمبلغ وآخر أجل للخلاص ورقم الفاتورة.",
+                "إذا كانت محاضرة أو ملاحظات: لخّصها في نقاط قصيرة واستخرج المواعيد المهمة.",
+                "جاوب بالدارجة التونسية، قصير ومنظم.",
+                'في آخر الرد أضف سطراً وحيداً JSON بالضبط بالشكل: {"kind":"bill|invoice|lecture|other","provider":null,"amount":null,"due_date":null}',
+                "استعمل null كي ما تلقاش القيمة، وما تخترعش أرقام ولا تواريخ.",
+              ]
+        )
           .filter(Boolean)
           .join("\n");
 
@@ -1758,8 +2061,9 @@ export async function POST(request: Request): Promise<Response> {
           { maxTotalMs: 60_000, attemptTimeoutMs: 30_000 },
         );
 
-        const match = /\{[\s\S]*\}\s*$/.exec(raw.trim());
+        const match = /\{[^{}]*\}\s*$/.exec(raw.trim());
         interface BillMeta {
+          kind?: string | null;
           provider?: string | null;
           amount?: number | null;
           due_date?: string | null;
@@ -1773,9 +2077,18 @@ export async function POST(request: Request): Promise<Response> {
           }
         }
         const human = (match ? raw.slice(0, match.index) : raw).trim();
-        const due = meta?.due_date ? new Date(`${meta.due_date}T09:00:00`) : null;
+        // For images, a reminder is offered only for a real bill/invoice
+        // (kind=chat and other pictures never turn into a reminder).
+        const isBill = meta?.kind === "bill" || meta?.kind === "invoice";
+        const due =
+          meta?.due_date && (!isImage || isBill)
+            ? new Date(`${meta.due_date}T09:00:00`)
+            : null;
         if (!due || Number.isNaN(due.getTime()) || due.getTime() < Date.now()) {
-          return human.length > 0 ? human : "ما لقيتش معلومات واضحة في الملف.";
+          if (human.length > 0) return human;
+          return isImage
+            ? "الصورة وصلت، أما ما فهمتش شنوة تحب بالضبط. وضّحلي أكثر 🙂"
+            : "ما لقيتش معلومات واضحة في الملف.";
         }
 
         // Offer the reminder, never create it automatically: the user
@@ -1799,14 +2112,9 @@ export async function POST(request: Request): Promise<Response> {
         }. اكتب: نعم تذكير`;
       },
     },
-    // Legacy agent only when OpenBot is configured (never on Vercel).
-    ...(agent ? { agent } : {}),
     // Emotional reaction hints are on by default; SAHBI_REACTIONS=off
     // disables them without touching the code.
     reactions: !/^(off|0|false|no)$/i.test(reactions ?? ""),
-    // Legacy agent answers that carry an image URL or a local artifact are
-    // delivered as real WhatsApp media (helper: `src/whatsapp/agent-delivery.ts`).
-    deliverImageFromAnswer: deliverAgentMedia,
     // On-demand voice reply: ONLY when the person asks for it explicitly
     // (dialect-aware intent, negations win). The allowance is 120 s per user,
     // stored in its own table and never paid with credits. No Azure/edge key

@@ -4,6 +4,7 @@ import {
   DEFAULT_COUNTRY_CODE,
   maskPhone,
   normalizePhone,
+  phoneMatches,
   toWaMeLink,
 } from "@/lib/phone";
 
@@ -67,6 +68,21 @@ describe("toWaMeLink", () => {
 
   it("omits the text parameter for an empty message", () => {
     expect(toWaMeLink("+21650123456", "")).toBe("https://wa.me/21650123456");
+  });
+});
+
+describe("phoneMatches", () => {
+  it("matches an existing identity across stored formats", () => {
+    expect(phoneMatches("+21628287799", "+21628287799")).toBe(true);
+    expect(phoneMatches("21628287799", "+21628287799")).toBe(true);
+    expect(phoneMatches("+21628287799", "28287799")).toBe(true);
+    expect(phoneMatches("28287799", "216 28 287 799")).toBe(true);
+  });
+
+  it("never matches another number or empty input", () => {
+    expect(phoneMatches("+21628287799", "+21650123456")).toBe(false);
+    expect(phoneMatches("", "+21628287799")).toBe(false);
+    expect(phoneMatches("+21628287799", "")).toBe(false);
   });
 });
 

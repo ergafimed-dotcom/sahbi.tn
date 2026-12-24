@@ -308,7 +308,7 @@ export function ConnectModal({
               id="connect-friend-code"
               value={friendCode}
               onChange={(event) => changeFriendCode(event.target.value)}
-              placeholder="SAHBI-XXXXX"
+              placeholder="SAHBI-XXXXXX"
               autoComplete="off"
               spellCheck={false}
               dir="ltr"

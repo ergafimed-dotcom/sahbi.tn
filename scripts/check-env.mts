@@ -65,16 +65,6 @@ function checkVariables(): string[] {
     );
   }
 
-  const openbotKeys = [
-    SERVER_ENV.openbotLocalUrl,
-    SERVER_ENV.openbotLocalToken,
-    SERVER_ENV.openbotAgentId,
-  ] as const;
-  const missingOpenBot = openbotKeys.filter((key) => !process.env[key]?.trim());
-  if (missingOpenBot.length > 0) {
-    console.warn(`[warn] OpenBot forwarding disabled: missing ${missingOpenBot.join(", ")}`);
-  }
-
   return errors;
 }
 

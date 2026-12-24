@@ -5,33 +5,38 @@
  * no raw service-role access is given to the agent.
  */
 
-import { Buffer } from "node:buffer";
-
 import { getAccountStore } from "@/lib/accounts";
 import { isCommitmentStatus } from "@/lib/contracts/commitments";
 import { maskSessionCode } from "@/lib/contracts/account";
 import { createTaskWithReminder } from "@/jobs/tasks";
+import {
+  cancelRecurringTasks,
+  createRecurringTask,
+  listRecurringTasks,
+} from "@/jobs/recurring-tasks";
+import { describeRecurrence } from "@/jobs/recurrence";
 import { connectAppToolkit, executeAppTool, searchAppTools } from "@/lib/composio/sessions";
 import {
   isIntegrationProvider,
   listLinkedIntegrations,
   recordVerifiedIntegration,
 } from "@/lib/composio/integrations";
+import { isReadOnlyAppTool, requiresAppConfirmation } from "@/lib/composio/result";
+import { canUseFeature } from "@/lib/plans/policy";
 import { extractWeb, searchWeb } from "@/lib/search/client";
+import { answerPageTitle, buildAnswerPageHtml } from "@/lib/pages/answer";
+import { realLogoDataUri } from "@/lib/pages/assets";
 import { buildDashboardHtml } from "@/lib/pages/dashboard";
 import { gatherDashboardData } from "@/lib/pages/dashboard-data";
 import {
   dashboardSlug,
+  deletePublishedPages,
   myPagesBaseUrl,
   publicPagesBaseUrl,
   publishPage,
 } from "@/lib/pages/publisher";
 import { publishConnectPage } from "@/lib/pages/connect-publish";
 import { trackPage } from "@/lib/pages/store";
-import { analyzeDocument } from "@/lib/gemini/client";
-import { runWithFallback } from "@/lib/ai/router";
-import { withConstitution } from "@/lib/prompt/constitution";
-import { resolveAttachment } from "@/lib/vision/attachments";
 import { SERVER_ENV } from "@/lib/contracts/env";
 import { getServerEnv } from "@/lib/env/server";
 import { createSupabaseMemoryService } from "@/memory";
@@ -262,12 +267,23 @@ async function taskCreate(args: Record<string, unknown>): Promise<McpToolResult>
   const phone = requirePhone(args.phone);
   const title = optionalText(args.title);
   if (!title) throw new Error("title est requis.");
+  const agentName = optionalText(args.agentName) ?? optionalText(args.subAgent) ?? "main";
+
+  if (args.recurrence && typeof args.recurrence === "object" && !Array.isArray(args.recurrence)) {
+    const created = await createRecurringTask({
+      phone,
+      title,
+      rule: args.recurrence,
+      source: `mcp:openbot:${agentName}`,
+    });
+    return textResult({ kind: "recurring", ...created });
+  }
+
   const dueAt = optionalText(args.dueAt) ?? null;
   if (dueAt && Number.isNaN(Date.parse(dueAt))) {
     throw new Error("dueAt doit être une date ISO-8601.");
   }
 
-  const agentName = optionalText(args.agentName) ?? optionalText(args.subAgent) ?? "main";
   const created = await createTaskWithReminder({
     phone,
     title,
@@ -277,6 +293,40 @@ async function taskCreate(args: Record<string, unknown>): Promise<McpToolResult>
   });
 
   return textResult(created);
+}
+
+async function recurringList(args: Record<string, unknown>): Promise<McpToolResult> {
+  const phone = requirePhone(args.phone);
+  const tasks = await listRecurringTasks(phone);
+  return textResult({
+    routines: tasks.map((task) => ({
+      id: task.id,
+      title: task.title,
+      schedule: describeRecurrence(task.rule),
+      status: task.status,
+      nextRunAt: task.next_run_at,
+      lastRunAt: task.last_run_at,
+    })),
+  });
+}
+
+async function recurringCancel(args: Record<string, unknown>): Promise<McpToolResult> {
+  const phone = requirePhone(args.phone);
+  const id = optionalText(args.recurrenceId) ?? optionalText(args.id);
+  const query = optionalText(args.query);
+  const all = args.all === true;
+  if (!id && !query && !all) {
+    throw new Error("Précise recurrenceId, query ou all=true.");
+  }
+  const result = await cancelRecurringTasks({ phone, id, query, all });
+  return textResult({
+    cancelled: result.cancelled.map((task) => ({
+      id: task.id,
+      title: task.title,
+      schedule: describeRecurrence(task.rule),
+    })),
+    count: result.cancelled.length,
+  });
 }
 
 async function taskList(args: Record<string, unknown>): Promise<McpToolResult> {
@@ -346,6 +396,9 @@ async function appConnect(args: Record<string, unknown>): Promise<McpToolResult>
 
   const memory = createSupabaseMemoryService();
   const user = await memory.accounts.getOrCreateByPhone(phone);
+  if (!canUseFeature(user.plan, "account-linking")) {
+    return errorResult("ربط الحسابات متاح فقط لباقات Pro و Studio Pro.");
+  }
   const connectUrl = await connectAppToolkit({ userId: user.id, toolkit });
   // Hide the third-party connect URL inside our branded page on agent.
   const connectPageUrl = await publishConnectPage({ phone, provider: toolkit, connectUrl });
@@ -362,13 +415,21 @@ async function appListTools(args: Record<string, unknown>): Promise<McpToolResul
   const phone = requirePhone(args.phone);
   const memory = createSupabaseMemoryService();
   const user = await memory.accounts.getOrCreateByPhone(phone);
+  if (!canUseFeature(user.plan, "account-linking")) {
+    return errorResult("ربط الحسابات متاح فقط لباقات Pro و Studio Pro.");
+  }
 
   const summary = await searchAppTools({
     userId: user.id,
     toolkit: optionalText(args.toolkit),
     query: optionalText(args.query),
   });
-  return textResult({ ...summary, tools: summary.tools.slice(0, 20) });
+  return textResult({
+    ...summary,
+    tools: summary.tools
+      .slice(0, 20)
+      .map((tool) => ({ ...tool, readOnly: isReadOnlyAppTool(tool.slug) })),
+  });
 }
 
 async function appExecute(args: Record<string, unknown>): Promise<McpToolResult> {
@@ -376,16 +437,21 @@ async function appExecute(args: Record<string, unknown>): Promise<McpToolResult>
   const toolSlug = optionalText(args.toolSlug);
   if (!toolSlug) throw new Error("toolSlug est requis.");
 
-  // Hard confirmation gate: no external action without the user's explicit
-  // agreement, whatever the model believes.
-  if (args.confirm !== true) {
+  const memory = createSupabaseMemoryService();
+  const user = await memory.accounts.getOrCreateByPhone(phone);
+  if (!canUseFeature(user.plan, "account-linking")) {
+    return errorResult("ربط الحسابات متاح فقط لباقات Pro و Studio Pro.");
+  }
+
+  // Hard confirmation gate for actions that change things at the provider:
+  // no external write/send/delete without explicit agreement. Pure reads
+  // (get/list/search/fetch) run without an approval prompt.
+  if (requiresAppConfirmation(toolSlug) && args.confirm !== true) {
     return errorResult(
-      "Confirmation de l'utilisateur requise. Demande-lui explicitement son accord, puis rappelle cet outil avec confirm=true.",
+      "Confirmation de l'utilisateur requise pour cette action. Demande-lui explicitement son accord, puis rappelle cet outil avec confirm=true.",
     );
   }
 
-  const memory = createSupabaseMemoryService();
-  const user = await memory.accounts.getOrCreateByPhone(phone);
   const result = await executeAppTool({
     userId: user.id,
     toolSlug,
@@ -433,6 +499,13 @@ async function webExtract(args: Record<string, unknown>): Promise<McpToolResult>
 async function appStatus(args: Record<string, unknown>): Promise<McpToolResult> {
   const phone = requirePhone(args.phone);
   const providerRaw = optionalText(args.provider)?.toLowerCase();
+
+  const memory = createSupabaseMemoryService();
+  const user = await memory.accounts.getOrCreateByPhone(phone);
+  if (!canUseFeature(user.plan, "account-linking")) {
+    return errorResult("ربط الحسابات متاح فقط لباقات Pro و Studio Pro.");
+  }
+
   const linked = await listLinkedIntegrations(phone);
 
   if (!providerRaw) {
@@ -463,8 +536,17 @@ async function appStatus(args: Record<string, unknown>): Promise<McpToolResult> 
 async function pagePublish(args: Record<string, unknown>): Promise<McpToolResult> {
   const phone = requirePhone(args.phone);
   const html = optionalText(args.html);
-  if (!html) throw new Error("html est requis.");
-  const title = optionalText(args.title) ?? "Sahbi page";
+  const content = optionalText(args.content);
+  if (!html && !content) throw new Error("content (ou html) est requis.");
+  const explicitTitle = optionalText(args.title);
+  const title = explicitTitle ?? (content ? answerPageTitle(content) : "Sahbi page");
+  const pageHtml =
+    html ??
+    buildAnswerPageHtml({
+      answer: content ?? "",
+      title: explicitTitle,
+      logoDataUri: await realLogoDataUri(),
+    });
   const memory = createSupabaseMemoryService();
   const user = await memory.accounts.getOrCreateByPhone(phone);
   const { data: ident } = await getSupabaseAdmin()
@@ -474,7 +556,7 @@ async function pagePublish(args: Record<string, unknown>): Promise<McpToolResult
     .maybeSingle();
   const accountCode = (ident as { primary_code?: string } | null)?.primary_code ?? user.id;
   const published = await publishPage({
-    html,
+    html: pageHtml,
     kind: "page",
     accountCode,
     baseUrl: myPagesBaseUrl(),
@@ -523,43 +605,76 @@ async function dashboardLink(args: Record<string, unknown>): Promise<McpToolResu
   return textResult({ url: published.url });
 }
 
-async function readImage(args: Record<string, unknown>): Promise<McpToolResult> {
-  requirePhone(args.phone);
-  const filename = optionalText(args.filename);
-  const found = await resolveAttachment({
-    ...(filename ? { filename } : {}),
-    latest: true,
-  });
-  if (!found) {
-    return errorResult(
-      "ما لقيتش صورة جديدة في مرفقات صاحبي. اطلب من المستخدم يعاود يبعثها.",
-    );
+async function pageList(args: Record<string, unknown>): Promise<McpToolResult> {
+  const phone = requirePhone(args.phone);
+  const memory = createSupabaseMemoryService();
+  const user = await memory.accounts.getOrCreateByPhone(phone);
+  const { data, error } = await getSupabaseAdmin()
+    .from("user_pages")
+    .select("slug,title,url,kind,created_at")
+    .eq("user_id", user.id)
+    .order("created_at", { ascending: false })
+    .limit(50);
+  if (error) return errorResult(error.message);
+  const pages = (data ?? []) as Array<{
+    slug: string;
+    title: string;
+    url: string;
+    kind: string;
+    created_at: string;
+  }>;
+  if (pages.length === 0) {
+    return textResult("ما عندك حتى صفحة ويب منشورة توة.");
   }
-  const text = await runWithFallback(
-    "vision",
-    (target, budget) => {
-      if (target.provider !== "gemini") {
-        throw new Error("La lecture d'images nécessite Gemini.");
-      }
-      return analyzeDocument({
-        base64: Buffer.from(found.bytes).toString("base64"),
-        mimeType: found.mimeType,
-        prompt: withConstitution(
-          [
-            "وصف الصورة بدقة بالدارجة التونسية (الموضوع، النصوص، الأرقام، التفاصيل المهمة).",
-            "إذا تكون نص أو فاتورة أو عقد، استخرج كل النصوص والأرقام والتواريخ كما هي.",
-            "ما تخترعش حاجة موش موجودة في الصورة.",
-          ].join(" "),
-          { format: "chat" },
-        ),
-        model: target.model,
-        timeoutMs: budget.timeoutMs ?? 60_000,
-        credential: { apiKey: target.apiKey, baseUrl: target.baseUrl },
-      });
-    },
-    { maxTotalMs: 60_000, attemptTimeoutMs: 30_000 },
-  );
-  return textResult({ text, mimeType: found.mimeType });
+  return textResult({
+    count: pages.length,
+    pages,
+    note: "These are the user's WEB PAGES (published links). Reminders and scheduled jobs are not listed here: use sahib_task_list for those.",
+  });
+}
+
+async function pageDelete(args: Record<string, unknown>): Promise<McpToolResult> {
+  const phone = requirePhone(args.phone);
+  const memory = createSupabaseMemoryService();
+  const user = await memory.accounts.getOrCreateByPhone(phone);
+  const all = args.all === true;
+  const slug = optionalText(args.slug);
+  if (!all && !slug) {
+    return errorResult("حدد slug متاع الصفحة، ولا all=true باش تحذف كل صفحاتك.");
+  }
+  const admin = getSupabaseAdmin();
+  let query = admin.from("user_pages").select("slug,title,url").eq("user_id", user.id);
+  if (!all && slug) query = query.eq("slug", slug);
+  const { data, error } = await query;
+  if (error) return errorResult(error.message);
+  const rows = (data ?? []) as Array<{ slug: string; title: string; url: string }>;
+  if (rows.length === 0) {
+    return textResult("ما لقيتش صفحة بهذا المعرف تحت حسابك.");
+  }
+  const slugs = [...new Set(rows.map((row) => row.slug))];
+
+  // Cloudflare first: if KV cannot be reached, the rows stay so the user can
+  // retry instead of losing the only slugs that point at the published copy.
+  let kv = 0;
+  try {
+    kv = await deletePublishedPages(slugs, { baseUrl: myPagesBaseUrl() });
+  } catch {
+    kv = await deletePublishedPages(slugs, { baseUrl: publicPagesBaseUrl() });
+  }
+
+  const { data: removed, error: dbError } = await admin
+    .from("user_pages")
+    .delete()
+    .eq("user_id", user.id)
+    .in("slug", slugs)
+    .select("slug");
+  if (dbError) return errorResult(dbError.message);
+  return textResult({
+    deleted: slugs.length,
+    kv,
+    db: ((removed ?? []) as Array<{ slug: string }>).length,
+    note: "WEB PAGES deleted only. Reminders and scheduled jobs were not touched.",
+  });
 }
 
 const HANDLERS: Record<string, (args: Record<string, unknown>) => Promise<McpToolResult>> = {
@@ -572,6 +687,8 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => Promise<McpToo
   sahbi_task_list: taskList,
   sahbi_task_complete: taskComplete,
   sahbi_task_snooze: taskSnooze,
+  sahbi_recurring_list: recurringList,
+  sahbi_recurring_cancel: recurringCancel,
   sahbi_app_connect: appConnect,
   sahbi_app_list_tools: appListTools,
   sahbi_app_execute: appExecute,
@@ -580,7 +697,8 @@ const HANDLERS: Record<string, (args: Record<string, unknown>) => Promise<McpToo
   sahbi_app_status: appStatus,
   sahbi_page_publish: pagePublish,
   sahbi_dashboard_link: dashboardLink,
-  sahbi_read_image: readImage,
+  sahbi_page_list: pageList,
+  sahbi_page_delete: pageDelete,
 };
 
 export const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
@@ -684,18 +802,99 @@ export const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   {
     name: "sahbi_task_create",
     description:
-      "Creates a task/reminder for the user and, when dueAt is set, queues a WhatsApp reminder job.",
+      "Creates a task/reminder for the user. One-off: set dueAt (ISO-8601) for a WhatsApp reminder from 5 minutes up. Recurring routine (daily, every N days, weekly, several times a day, or prayer times): pass `recurrence` instead of dueAt — e.g. {type:'daily',hour:10,minute:0}, {type:'daily',hour:9,minute:0,everyDays:3} (كل 3 أيام), {type:'weekly',weekdays:[5],hour:8,minute:0} (كل جمعة), {type:'interval',minutes:30} (كل 30 دقيقة), {type:'daily_times',times:[{hour:8,minute:0},{hour:20,minute:0}]}, {type:'prayer',city:'tunis'} (أوقات الصلاة الخمس / كل أذان). Times are Africa/Tunis.",
     inputSchema: {
       type: "object",
       properties: {
         phone: { type: "string" },
         title: { type: "string" },
-        dueAt: { type: "string", description: "ISO-8601 date-time." },
+        dueAt: { type: "string", description: "ISO-8601 date-time (one-off reminder)." },
         remind: { type: "boolean", description: "Queue the WhatsApp reminder (default true)." },
+        recurrence: {
+          type: "object",
+          description:
+            "Recurring schedule in Africa/Tunis. Use instead of dueAt for routines and repeated reminders.",
+          properties: {
+            type: {
+              type: "string",
+              enum: ["interval", "daily", "weekly", "daily_times", "prayer"],
+            },
+            minutes: {
+              type: "number",
+              description: "For type=interval: every N minutes (min 5). e.g. 60 = every hour.",
+            },
+            hour: { type: "number", description: "0-23 (daily/weekly)." },
+            minute: { type: "number", description: "0-59 (daily/weekly)." },
+            everyDays: {
+              type: "number",
+              description: "For type=daily: 1 every day, 2 every two days, 3 every 3 days...",
+            },
+            weekdays: {
+              type: "array",
+              items: { type: "number" },
+              description: "For type=weekly: 0=Sunday, 1=Monday ... 5=Friday, 6=Saturday.",
+            },
+            everyWeeks: { type: "number", description: "For type=weekly (default 1)." },
+            times: {
+              type: "array",
+              description: "For type=daily_times: list of {hour, minute} in Africa/Tunis.",
+              items: {
+                type: "object",
+                properties: {
+                  hour: { type: "number" },
+                  minute: { type: "number" },
+                },
+                required: ["hour", "minute"],
+              },
+            },
+            city: {
+              type: "string",
+              description: "For type=prayer: Tunisian city (tunis, sfax, sousse...). Default tunis.",
+            },
+            prayers: {
+              type: "array",
+              description: "For type=prayer: subset of fajr, dhuhr, asr, maghrib, isha. Default all five.",
+              items: {
+                type: "string",
+                enum: ["fajr", "dhuhr", "asr", "maghrib", "isha"],
+              },
+            },
+          },
+          required: ["type"],
+        },
         agentName: { type: "string" },
         subAgent: { type: "string" },
       },
       required: ["phone", "title"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "sahbi_recurring_list",
+    description:
+      "Lists the user's active recurring reminders/routines (daily, every N days, weekly, prayer times...) with their schedule and next run.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        phone: { type: "string" },
+      },
+      required: ["phone"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "sahbi_recurring_cancel",
+    description:
+      "Cancels recurring reminders/routines for the user: by recurrenceId, by a title query, or all=true. Stops every future occurrence.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        phone: { type: "string" },
+        recurrenceId: { type: "string" },
+        query: { type: "string", description: "Match title text, e.g. 'الصلاة' or 'المكتبة'." },
+        all: { type: "boolean", description: "Cancel every active recurring reminder." },
+      },
+      required: ["phone"],
       additionalProperties: false,
     },
   },
@@ -775,16 +974,19 @@ export const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   {
     name: "sahbi_app_execute",
     description:
-      "Executes one external-app tool as THIS user (their own connected account). The user must have explicitly confirmed the action first: never pass confirm=true without it.",
+      "Executes one external-app tool as THIS user (their own connected account). Read-only tools (get/list/search/fetch) run directly without confirm. Write/send/delete tools need the user's explicit confirmation first: never pass confirm=true without it.",
     inputSchema: {
       type: "object",
       properties: {
         phone: { type: "string" },
         toolSlug: { type: "string", description: "Tool slug from sahbi_app_list_tools." },
         arguments: { type: "object", description: "Arguments for the tool." },
-        confirm: { type: "boolean", description: "true only after the user agreed." },
+        confirm: {
+          type: "boolean",
+          description: "Required only for write/send/delete tools, after the user agreed.",
+        },
       },
-      required: ["phone", "toolSlug", "confirm"],
+      required: ["phone", "toolSlug"],
       additionalProperties: false,
     },
   },
@@ -840,15 +1042,24 @@ export const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   {
     name: "sahbi_page_publish",
     description:
-      "Publishes a complete self-contained HTML page for THIS user and returns its public URL (my.sahbi.tn/cloud/… or agent.sahbi.tn/cloud/…). Use it for any web page, demo, landing or HTML+CSS request. NEVER paste the HTML in the chat: send the returned link. The returned link is the ONLY valid one: never compose, guess, shorten or reuse a link from another turn; if this call fails, say it failed instead of inventing a URL.",
+      "Publishes a branded page for THIS user on my.sahbi.tn/cloud/… (or agent.sahbi.tn/cloud/…) and returns its URL. Prefer `content` (Markdown/text) for guides, articles, plans, lists, tables and long answers: the server renders the Sahbi design, so do not write HTML for normal documents. Use `html` only for a custom page, demo or interactive layout. NEVER paste the content/HTML in the chat: send the returned link. The returned link is the ONLY valid one: never compose, guess, shorten or reuse a link from another turn; if this call fails, say it failed instead of inventing a URL.",
     inputSchema: {
       type: "object",
       properties: {
         phone: { type: "string" },
         title: { type: "string", description: "Short page title for the user's project list." },
-        html: { type: "string", description: "Full HTML document, inline CSS/JS only." },
+        content: {
+          type: "string",
+          description:
+            "Markdown or plain text content (headings #, lists, tables, code fences). Rendered in the branded Sahbi page.",
+        },
+        html: {
+          type: "string",
+          description:
+            "Optional full HTML document, inline CSS/JS only. Use only for custom pages/demos; prefer content for documents.",
+        },
       },
-      required: ["phone", "html"],
+      required: ["phone"],
       additionalProperties: false,
     },
   },
@@ -864,17 +1075,26 @@ export const TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
     },
   },
   {
-    name: "sahbi_read_image",
+    name: "sahbi_page_list",
     description:
-      "Reads an image the user attached in the OpenBot chat (or the newest fresh attachment) with vision and returns its description/text. Use it when an image reference arrives but you cannot see its content. Never claim you saw an image without it.",
+      "Lists THIS user's published WEB PAGES and mini-sites (title, URL, slug, kind) from their project list. Web pages only: it never lists reminders, tasks, appointments or scheduled jobs (use sahib_task_list for those).",
+    inputSchema: {
+      type: "object",
+      properties: { phone: { type: "string" } },
+      required: ["phone"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "sahbi_page_delete",
+    description:
+      "Deletes THIS user's published WEB PAGES from the web and from their project list: one page by slug, or every page with all=true. Deletes web pages only: it never cancels or deletes reminders, tasks or scheduled jobs (that is sahib_task_*); never call it when the user asked to cancel a reminder.",
     inputSchema: {
       type: "object",
       properties: {
         phone: { type: "string" },
-        filename: {
-          type: "string",
-          description: "Attachment reference or file name, when known.",
-        },
+        slug: { type: "string", description: "Slug of the page to delete (from sahib_page_list)." },
+        all: { type: "boolean", description: "true deletes every published page of this user." },
       },
       required: ["phone"],
       additionalProperties: false,

@@ -5,8 +5,8 @@
 Sahbi is a Tunisian WhatsApp assistant. The public channel is **Meta WhatsApp
 Cloud API**, handled by this Next.js app; the answer is produced by **one
 in-process brain** (Gemini + native function calling) with Supabase as the only
-memory. OpenBot is no longer the main path: it survives only as an optional
-legacy fallback and as an MCP consumer.
+memory. OpenBot is not part of the reply path: it only consumes the MCP bridge
+(`/api/mcp`) as an external client.
 
 ## Stack
 
@@ -56,7 +56,7 @@ legacy fallback and as an MCP consumer.
 | Context | `src/lib/context/` | 12-message window, durable block, follow-up hints, degraded flags |
 | AI routing | `src/lib/ai/` | Task -> provider chain (Groq / OpenRouter / Gemini), key pool, budgets |
 | Voice replies | `src/lib/voice/` | Explicit-request detection, 120 s allowance, clip planner, Azure/edge-tts |
-| MCP bridge | `src/mcp/`, `src/app/api/mcp/` | 18 stateless JSON-RPC tools (Bearer) for external agents |
+| MCP bridge | `src/mcp/`, `src/app/api/mcp/` | 21 stateless JSON-RPC tools (Bearer) for external agents |
 | Jobs | `src/jobs/`, `src/app/api/jobs/run/` | Reminders, background tasks, retention, retries |
 | Memory layer | `src/memory/` | Supabase repositories + approval lifecycle |
 | Actions | `src/lib/actions/` | `action_logs` ledger (completed/failed/pending) |
@@ -66,7 +66,6 @@ legacy fallback and as an MCP consumer.
 | Web search | `src/lib/search/` | Exa + Tavily fallback |
 | Gemini client | `src/lib/gemini/` | REST calls, multimodal analysis, function calling |
 | Support widget | `src/app/api/support/` | Gemini-backed site support + local fallback |
-| OpenBot (legacy) | `src/lib/openbot/` | Optional fallback agent when no brain is wired |
 
 ## WhatsApp message flow (text)
 
@@ -92,9 +91,8 @@ Meta Cloud API
      record assistant (Meta id) then bill usage
 ```
 
-An empty brain answer falls through to the legacy agent when one is wired; a
-brain error is answered honestly and never silently replaced by the legacy
-agent.
+An empty brain answer finishes the turn quietly; a brain error is answered
+honestly (apology message, event marked failed).
 
 A reminder that names a day without an hour («فكرني غدوة») is never created
 silently: the bot asks for the exact time first, and every confirmation shows
@@ -106,23 +104,17 @@ placeholder, while a network doubt keeps the link. Pages live in the pages
 worker's KV (`cloudflare/pages-worker`), shared by `sahbi.tn`,
 `agent.sahbi.tn` and `my.sahbi.tn`.
 
-Legacy agent answers that carry a public image URL or reference local
-artifacts are delivered as real WhatsApp media by
-`src/whatsapp/agent-delivery.ts` (https only, 5 MB cap, `image/*` check for
-URLs, fresh files only). A delivery problem is logged and never swallows the
-text answer.
-
 ## The brain
 
 - `src/brain/index.ts`: `runBrainTurn` — max 4 rounds and 8 tool calls,
   preserves each `thoughtSignature` (required by Gemini 3 on tool follow-ups),
   and asks once more for a plain answer when the budget is exhausted.
-- `src/brain/tools.ts`: the brain may call **15 of the 18 MCP tools**. The
+- `src/brain/tools.ts`: the brain may call **19 of the 21 MCP tools**. The
   `phone` property is stripped from every schema and injected server-side.
   `sahbi_app_execute` is parked for confirmation (10-minute TTL); its approval
   row and a `pending` ledger row are created together.
-- Excluded from the brain: `sahbi_link_account`, `sahbi_log_and_bill`,
-  `sahbi_read_image` (handled deterministically by the channel / MCP only).
+- Excluded from the brain: `sahbi_link_account`, `sahbi_log_and_bill`
+  (handled deterministically by the channel / MCP only).
 
 ## AI keys and routing
 
@@ -168,7 +160,7 @@ text answer.
 - `src/skills/catalog.ts`: 12 compact playbooks (dialect core, bills, money,
   admin, work/study, family/daily, trust/safety, day planning, quick
   decisions, study/summary, calm/focus, task craft), distilled from the
-  external OpenBot pack and `sahbi2027.txt`. No research tables, no fixed
+  historical external skill pack and `sahbi2027.txt`. No research tables, no fixed
   prices.
 - `src/skills/router.ts`: keyword scoring, max 2 situational skills, always
   the core, total budget `SKILL_CHAR_BUDGET = 4600` characters.
@@ -261,7 +253,7 @@ text answer.
 
 ## Tools (MCP)
 
-All 18 tools are in `src/mcp/tools.ts`; the MCP server is stateless JSON-RPC
+All 21 tools are in `src/mcp/tools.ts`; the MCP server is stateless JSON-RPC
 2.0 (`initialize`, `ping`, `tools/list`, `tools/call`) and requires
 `Authorization: Bearer $SAHBI_MCP_SECRET` (or `x-sahbi-mcp-secret`).
 
@@ -270,10 +262,10 @@ All 18 tools are in `src/mcp/tools.ts`; the MCP server is stateless JSON-RPC
 | Account | `sahbi_get_user_context`, `sahbi_link_account`, `sahbi_log_and_bill` |
 | Memory | `sahbi_memory_save`, `sahbi_memory_search` |
 | Tasks | `sahbi_task_create`, `sahbi_task_list`, `sahbi_task_complete`, `sahbi_task_snooze` |
+| Recurring | `sahbi_recurring_list`, `sahbi_recurring_cancel` |
 | Apps | `sahbi_app_connect`, `sahbi_app_list_tools`, `sahbi_app_execute`, `sahbi_app_status` |
 | Web | `sahbi_web_search`, `sahbi_web_extract` |
-| Pages | `sahbi_page_publish`, `sahbi_dashboard_link` |
-| Media | `sahbi_read_image` |
+| Pages | `sahbi_page_publish`, `sahbi_dashboard_link`, `sahbi_page_list`, `sahbi_page_delete` |
 
 Deterministic paths (never delegated to the model): invite codes, friendship
 duration, memory commands, reminders, image generation, e-mail preview +
@@ -302,15 +294,31 @@ duration, memory commands, reminders, image generation, e-mail preview +
 - `vercel.json` schedules the tick every 5 minutes; `Run.bat` runs the same
   app locally.
 
+## Self-learning (migration 0031)
+
+- `SAHBI_LEARNING_ENABLED=true` turns it on. Turn signals (corrections, repeated
+  questions, tool errors, style asks, positive/negative feedback) are stored
+  after the reply and deduplicated per user over 6 h.
+- The daily pass in `/api/jobs/run` distils repeated canonical signals AND runs
+  an LLM self-critique over the last 36 h of messages: proposals are
+  schema-checked, scrubbed (no links/emails/long numbers) and deduplicated before
+  they become lessons. A critique failure never blocks the deterministic pass.
+- The weekly pass merges near-duplicates and retires weak/stale lessons.
+- Lessons are compacted into the `sahbi_evolution_compass` row (≤ 2000 chars)
+  and injected into the WhatsApp and site system prompts («بوصلة التطوير النشطة»).
+- `GET /api/jobs/run?learning=force` (same Bearer secret) forces the daily pass.
+
 ## API endpoints
 
 | Route | Auth | Purpose |
 | --- | --- | --- |
 | `GET/POST /api/whatsapp/webhook` | Meta signature / verify token | WhatsApp handshake and inbound messages |
-| `POST /api/mcp` | Bearer secret | MCP JSON-RPC (18 tools) |
-| `GET /api/jobs/run` | Bearer secret | Durable job tick + retention + deletions |
+| `POST /api/mcp` | Bearer secret | MCP JSON-RPC (21 tools) |
+| `GET /api/jobs/run` | Bearer secret | Durable job tick + retention + deletions (+ `?learning=force` daily pass) |
 | `POST /api/support` | rate limit 10/min | Site support widget |
 | `/api/account`, `/api/session`, `/api/qr`, `/api/ref/[ref]` | per route | Account, CONNECT session, QR, referrals |
+| `/api/chat` | rate limit 12/min + verified email session | Public site chat ("Essayer ici"): refuses with `gate: "verify"` until the account is verified, then answers with the account plan/balance. `SAHBI-XXXXXX` is explained to the model as the WhatsApp activation code |
+| `/api/email/start`, `/api/email/verify` | rate limit + code TTL/attempts | Email activation: 6-digit code (Resend) then account opening. Fully separate from WhatsApp identities and invitation rewards |
 | `/r/[ref]`, `/api/canva/*` | per route | Short refs, Canva connect callback |
 
 ## Environment (names only)
@@ -326,8 +334,8 @@ long/code path), `AZURE_SPEECH_KEY`, `AZURE_SPEECH_REGION`,
 `SAHBI_REACTIONS` (optional, `off` disables reaction hints),
 `COMPOSIO_API_KEY`, `EXA_API_KEY`, `TAVILY_API_KEY`,
 `SAHBI_PAGES_BASE_URL`, `SAHBI_PAGES_ADMIN_SECRET`, `SAHBI_MY_BASE_URL`,
-`OPENBOT_LOCAL_URL`, `OPENBOT_LOCAL_TOKEN`, `OPENBOT_AGENT_ID`,
-`OPENBOT_SHARED_DIR`, `NEXT_PUBLIC_*`.
+`RESEND_API_KEY`, `SAHBI_EMAIL_FROM`, `SAHBI_EMAIL_SECRET` (optional pepper),
+`NEXT_PUBLIC_*`.
 `.env.local` is untracked; only `.env.local.example` is committed.
 
 ## Supabase schema
@@ -338,7 +346,7 @@ long/code path), `AZURE_SPEECH_KEY`, `AZURE_SPEECH_REGION`,
 | `0002_memory_scheduler.sql` | `people`, `commitments`, `preferences`, `action_approvals`, `scheduled_jobs` |
 | `0003_accounts_credits.sql` | `accounts`, `account_codes`, `credit_entries`, account RPCs |
 | `0004`-`0005` | short session refs, QR claims |
-| `0006_openbot_bridge.sql` | `account_identities`, `inbound_events`, link/billing RPCs |
+| `0006_openbot_bridge.sql` | `account_identities`, `inbound_events`, link/billing RPCs (historical filename; still used by the channel) |
 | `0007`-`0008` | referral rewards, WhatsApp-verified identity |
 | `0009`-`0012` | invite codes, referral fallback, waitlist |
 | `0013`-`0016` | per-user integrations and Composio sessions |
@@ -354,6 +362,11 @@ long/code path), `AZURE_SPEECH_KEY`, `AZURE_SPEECH_REGION`,
 | `0028_media_free_and_image_charge.sql` | media reading stays Free, fixed image charge, accurate plan copy |
 | `0029_final_credit_equation.sql` | 200 welcome credits, 300 cap, 2 500 tokens per credit |
 | `0030_voice_reply_budget.sql` | `voice_reply_budgets`, 120 s per user, atomic claim/settle RPCs |
+| `0033_invite_tree.sql` | invitation tree quotas, slot reservation RPCs |
+| `0034_unify_invitation_codes.sql` | one invitation code per account |
+| `0035_email_verification_and_site_chat.sql` | `accounts.email`, `email_verification_codes`, `site_chat_visitors`, email/site-chat RPCs |
+| `0036_separate_code_families.sql` | first split of the code families (later corrected by 0037) |
+| `0037_restore_code_families_and_father_free.sql` | restores `SAHBI-XXXXXX` as the father code (activation + invitation, 4 child slots) and `WA.ME-REF-XXXXXX` as the wa.me conversion ref only; reverses the alias ledger; adds `invite_tree."Father_free"` (`FREE` / `NOT`) |
 
 All tables have RLS enabled with no policies: only the service role can read or
 write.
@@ -369,7 +382,7 @@ npm run build
 
 Unit tests cover the brain loop, tool registry, context builder, skills router,
 prompt builder, follow-up, confirmations, media markers, webhook core,
-legacy-agent media delivery, Composio helpers, jobs and privacy. The WhatsApp
+Composio helpers, jobs and privacy. The WhatsApp
 route itself is exercised through the `handleMetaWebhook` dependency-injected
 core.
 
@@ -381,8 +394,7 @@ core.
   window sent to the model is 12.
 - The website support widget keeps its own prompt (site facts) instead of
   calling `buildSystemPrompt`.
-- OpenBot remains an optional legacy fallback; the main route always wires the
-  brain.
 - The in-memory rate limiter on `/api/*` is per instance; use a shared store
   when running several instances.
-- `docs/QA_GUARDRAILS.md` and `docs/OPENBOT_BRIDGE.md` are historical snapshots.
+- `docs/QA_GUARDRAILS.md` is a historical snapshot; `docs/OPENBOT_BRIDGE.md`
+  documents the MCP bridge only.

@@ -66,7 +66,7 @@ export interface AccountSummary {
   account: Account;
 }
 
-/** A WhatsApp (OpenBot) identity linked to this account. */
+/** A WhatsApp identity linked to this account. */
 export interface LinkedIdentity {
   platform: string;
   /** Already masked, e.g. +216****56. */
@@ -167,6 +167,8 @@ export function normalizeShortCode(input: string): string {
   return input
     .trim()
     .toUpperCase()
+    .replace(/^WA[.\-_\s]?ME[.\-_\s]?REF[-._\s]?/, "")
+    .replace(/^SAHBI[-_\s]?/, "")
     .replace(/^REF[\s:_-]*/, "")
     .replace(/[^A-Z0-9]/g, "");
 }

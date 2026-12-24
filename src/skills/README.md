@@ -1,8 +1,8 @@
 # مهارات صاحبي داخل الكود
 
 هذا المجلد هو المصدر الوحيد للمهارات التي تُحقن فعلياً في عقل واتساب.
-المصدر الخام (22 ملف `skill_*.md` + `index.md`) موجود في مجلد OpenBot
-الخارجي، وبقي هناك كمرجع بشري. هنا فقط الجزء التشغيلي، مضغوط ومكتوب
+المصدر الخام (22 ملف `skill_*.md` + `index.md`) كان في حزمة OpenBot
+الخارجية ولم يبقَ في هذا المستودع. هنا الجزء التشغيلي فقط، مضغوط ومكتوب
 للسياق التونسي، بلا جداول بحث ولا مصادر خام.
 
 ## البنية
@@ -26,7 +26,7 @@
 
 | مهارة الكود | ملفات المصدر |
 |---|---|
-| `dialect-core` | `skill_dialect_tunisian` + شخصية `openbot/skills/sahbi-personality` |
+| `dialect-core` | `skill_dialect_tunisian` + شخصية Sahbi (من حزمة OpenBot الخارجية) |
 | `bills` | `skill_bills` |
 | `money` | `skill_flous_cash_ledger`, `skill_flous_salary`, `skill_flous_diaspora`, `skill_flous_invoice_ttn` |
 | `admin` | `skill_admin_diaspora_helper`, `skill_admin_expiry`, `skill_admin_paper_chase`, `skill_admin_translator` |

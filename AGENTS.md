@@ -25,9 +25,9 @@ Upgrade reminders emitted by this project's installed Next.js CLI during `next d
 
 ## Langue du bot (dialecte tunisien, niveau advanced)
 
-- Niveau par défaut : `dialectLevel: advanced` (voir `openbot/config/agent-language.json` et `openbot/prompts/sahbi-system-prompt.md`).
+- Niveau par défaut : `dialectLevel: advanced` (voir `src/lib/prompt/system-prompt.ts`, `src/skills/catalog.ts` et `src/skills/router.ts`).
 - Grammaire tunisienne complète et naturelle (ما...ش، موش، فمّة/مافمّاش، باش، قاعد، هاذا/هاذي، إلي، متاع، شنوة، وقتاش، برشا)، sans mélange marocain, algérien ou levantin, et sans fuites de fusha traduite (سوف، لقد، ليس، الذي).
 - Emprunts français courants seulement quand ils sont naturels dans la conversation tunisienne (surtout les noms de métier et de technique), dosés, sans remplissage.
 - Ton adapté à la personne (sérieux, pratique, ironie légère, réfléchi) avec des réponses toujours directes et organisées.
 - Aucun fait, chiffre ou date inventé : si l’information manque, le dire clairement et demander ce qu’il faut.
-- Compétences liées : `openbot/skills/tunisian-derja-arabic/` (locale) et `lahja` (téléchargée depuis skills.sh, colonne tunisienne du guide maghrébi).
+- Compétences liées : `src/skills/catalog.ts` (locale) et `lahja` (téléchargée depuis skills.sh, colonne tunisienne du guide maghrébi).

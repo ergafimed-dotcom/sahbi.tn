@@ -77,8 +77,9 @@ describe("buildSystemPrompt", () => {
 
   it("forbids inventing cloud page links", () => {
     const prompt = buildSystemPrompt({ now: new Date("2026-12-12T09:05:00.000Z") });
-    expect(prompt).toContain("ما تكتبش رابط صفحة من عندك");
-    expect(prompt).toContain("my.sahbi.tn");
+    expect(prompt).toContain("ممنوع تكتب ولا تخترع");
+    expect(prompt).toContain("https://my.sahbi.tn/");
+    expect(prompt).toContain("أداة نشر ناجحة ومؤكدة");
   });
 
   it("forbids promising a follow-up that cannot be scheduled", () => {
@@ -86,5 +87,24 @@ describe("buildSystemPrompt", () => {
     expect(prompt).toContain("ما توعدش بمتابعة");
     expect(prompt).toContain("نرجعلك بعد 5 دقائق");
     expect(prompt).toContain("ما تنجمش تتفقّد وحدك");
+  });
+
+  it("states the official site channel: sahbi.tn, text only, never WhatsApp", () => {
+    const prompt = buildSystemPrompt({
+      now: new Date("2026-12-12T09:05:00.000Z"),
+      channel: "site",
+    });
+    expect(prompt).toContain("الموقع الرسمي sahbi.tn");
+    expect(prompt).toContain("موش عبر واتساب");
+    expect(prompt).toContain("محاور نصي فقط");
+    expect(prompt).toContain("ما فمّاش رسائل صوتية");
+    expect(prompt).toContain("دارجة تونسية");
+  });
+
+  it("bans the long dash and caps the default answer length", () => {
+    const prompt = buildSystemPrompt({ now: new Date("2026-12-12T09:05:00.000Z") });
+    expect(prompt).toContain("ممنوع المطة الطويلة");
+    expect(prompt).toContain("مركز وسريع");
+    expect(prompt).toContain("ممنوع السرد المطوّل");
   });
 });

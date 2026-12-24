@@ -1,13 +1,16 @@
 /**
  * Self-learning contracts (migration 0031).
  *
- * The loop is deterministic and additive:
+ * The loop is additive:
  *   turn -> signals (cheap, async) -> daily distillation -> lessons
+ *   daily self-critique of recent conversations -> validated behavioural lessons
  *   -> weekly merge/retirement -> compact compass -> system prompt.
  *
- * Nothing here talks to a model: V1 distils with fixed, canonical rules, so
- * the compass can never be poisoned by raw user text. Embeddings stay optional
- * (`LEARNING_EMBED_MODEL`), and Jaccard is the V1 similarity.
+ * Deterministic signals distil into a fixed canonical catalog. The daily
+ * critique adds LLM-proposed lessons, but every proposal is schema-validated,
+ * scrubbed, bounded and deduplicated before it can reach the compass: raw user
+ * text never lands in a lesson. Embeddings stay optional (`LEARNING_EMBED_MODEL`),
+ * and Jaccard is the similarity used for merging.
  */
 
 export const LEARNING_SIGNAL_TYPES = [
@@ -84,4 +87,11 @@ export interface LearningRunsDue {
   weeklyDue: boolean;
   lastDailyRunAt: string | null;
   lastWeeklyRunAt: string | null;
+}
+
+/** One scrubbed conversation turn read by the daily self-critique. */
+export interface ConversationTurn {
+  role: "user" | "assistant";
+  text: string;
+  createdAt: string;
 }

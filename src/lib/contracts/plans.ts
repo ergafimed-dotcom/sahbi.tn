@@ -48,8 +48,15 @@ export const TOKENS_PER_CREDIT = 2500;
 /** Paid-plan bonus for linking an identity or an extra session code. */
 export const PAID_ADD_ACCOUNT_CREDITS = 35;
 
-/** Standard and HD image generation costs, in credits. */
-export const IMAGE_CREDIT_COSTS = { standard: 2, hd: 5 } as const;
+/**
+ * Fixed credit costs shown to users:
+ * - image standard (medium quality, 1024): 1 credit
+ * - image HD (2K, 2048): 2 credits
+ * - video (deferred until a video backend is wired): 5 credits
+ */
+export const IMAGE_CREDIT_COSTS = { standard: 1, hd: 2 } as const;
+
+export const VIDEO_CREDIT_COSTS = 5 as const;
 
 export const PLAN_DEFINITIONS: Record<AccountPlan, PlanDefinition> = {
   free: {
@@ -65,7 +72,7 @@ export const PLAN_DEFINITIONS: Record<AccountPlan, PlanDefinition> = {
         "200 crédits offerts à l’ouverture",
         "Chat en dialecte tunisien, français, arabe et anglais",
         "Lecture des images, documents, fichiers et vocaux",
-        "Images standard (HD réservée à Pro)",
+        "Images standard (1 crédit ; HD 2K réservée à Pro, 2 crédits)",
         "Tâches, rappels, notes et aide rapide",
         "Pages interactives (dashboard, jeu, simulation)",
         "1 ami = 25 crédits, jusqu’à 4 amis (300 max)",
@@ -74,7 +81,7 @@ export const PLAN_DEFINITIONS: Record<AccountPlan, PlanDefinition> = {
         "200 نقطة مجانية في البداية",
         "محادثة بالدارجة التونسية، الفرنسية، العربية والإنجليزية",
         "قراءة الصور والوثائق والملفات والرسائل الصوتية",
-        "صور عادية (HD للباقات المدفوعة)",
+        "صور متوسطة الجودة (1 نقطة) و2K HD للباقات المدفوعة (2 نقاط)",
         "مهام، تذكيرات، ملاحظات ومساعدة سريعة",
         "صفحات تفاعلية (dashboard، لعبة، محاكاة)",
         "1 صديق = 25 نقطة، حتى 4 أصدقاء (300 كحد أقصى)",
@@ -92,14 +99,14 @@ export const PLAN_DEFINITIONS: Record<AccountPlan, PlanDefinition> = {
     features: {
       fr: [
         "Tout ce qui est inclus dans Free",
-        "Images HD et vidéo",
+        "Images HD 2K (2 crédits) et vidéo (5 crédits)",
         "Recherche approfondie sur le web",
         "Connexion de comptes (Gmail, Canva…)",
         "Sessions WhatsApp supplémentaires",
       ],
       ar: [
         "كل ما في Free",
-        "صور HD وفيديو",
+        "صور 2K HD (2 نقاط) وفيديو (5 نقاط)",
         "البحث العميق في الويب",
         "ربط الحسابات (Gmail، Canva…)",
         "جلسات واتساب إضافية",

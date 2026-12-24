@@ -9,6 +9,7 @@ interface JobRow {
   kind: string;
   payload: unknown;
   attempts: number | null;
+  run_at?: string | null;
 }
 
 function toJob(row: JobRow): DueJob {
@@ -20,6 +21,7 @@ function toJob(row: JobRow): DueJob {
         ? (row.payload as Record<string, unknown>)
         : {},
     attempts: row.attempts ?? 0,
+    ...(row.run_at ? { runAt: row.run_at } : {}),
   };
 }
 
@@ -29,7 +31,7 @@ export function createSupabaseJobStore(): JobStore {
       const supabase = getSupabaseAdmin();
       const { data, error } = await supabase
         .from("scheduled_jobs")
-        .select("id, kind, payload, attempts")
+        .select("id, kind, payload, attempts, run_at")
         .eq("status", "pending")
         .lte("run_at", nowIso)
         .order("run_at", { ascending: true })
@@ -47,7 +49,7 @@ export function createSupabaseJobStore(): JobStore {
           })
           .eq("id", row.id)
           .eq("status", "pending")
-          .select("id, kind, payload, attempts")
+          .select("id, kind, payload, attempts, run_at")
           .maybeSingle();
         if (updateError) throw new Error(updateError.message);
         if (updated) claimed.push(toJob(updated as JobRow));

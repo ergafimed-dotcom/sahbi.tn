@@ -29,7 +29,7 @@ import {
   type KeyPool,
   type OpenRouterConfig,
 } from "./keys";
-import { GROQ_TASKS, OPENROUTER_TASKS, type ReasoningEffort } from "./model-matrix";
+import { GROQ_TASKS, OPENROUTER_TASKS, freeModelsForTask, type ReasoningEffort } from "./model-matrix";
 import { openRouterChat } from "./openrouter";
 
 export type AiProvider = "gemini" | "groq" | "openrouter";
@@ -86,6 +86,7 @@ const TASK_MODELS: Record<AiTask, GeminiModelId> = {
   vision: GEMINI_MODELS.free,
   audio: GEMINI_MODELS.transcribe,
   chat: GEMINI_MODELS.free,
+  site_chat: GEMINI_MODELS.free,
   writing: GEMINI_MODELS.free,
   drafting: GEMINI_MODELS.free,
   complex: GEMINI_MODELS.free,
@@ -95,6 +96,11 @@ const TASK_MODELS: Record<AiTask, GeminiModelId> = {
 /**
  * Provider preference per task:
  *  - chat (speed)            -> Groq chain first, Gemini after;
+ *  - site_chat (sahbi.tn)    -> Gemini only, directly: the OpenRouter free
+ *                               matrix timed out on every recent production
+ *                               request and burned the whole budget before
+ *                               Gemini was ever tried. The structure stays
+ *                               (a provider can be added back here);
  *  - writing/drafting        -> Gemini first (quality, no code), Groq after;
  *  - complex/code (deep)     -> OpenRouter free matrix, paid matrix, Gemini;
  *  - vision/audio            -> Gemini only.
@@ -105,6 +111,7 @@ const TASK_PROVIDER_ORDER: Record<AiTask, readonly AiProvider[]> = {
   vision: ["gemini"],
   audio: ["gemini"],
   chat: ["groq", "gemini"],
+  site_chat: ["gemini"],
   writing: ["gemini", "groq"],
   drafting: ["gemini", "groq"],
   complex: ["openrouter", "gemini", "groq"],
@@ -119,7 +126,7 @@ const TASK_PROVIDER_ORDER: Record<AiTask, readonly AiProvider[]> = {
  */
 function openRouterTargets(config: OpenRouterConfig, task: AiTask): AiTarget[] {
   const baseUrl = config.baseUrl.replace(/\/+$/, "");
-  const free = config.freeModels.flatMap((entry) =>
+  const free = freeModelsForTask(task, config.freeModels).flatMap((entry) =>
     config.apiKeys.map((apiKey) => ({
       task,
       provider: "openrouter" as const,
@@ -297,7 +304,7 @@ export interface TextFallbackResult {
 export async function generateTextWithFallback(
   task: AiTask,
   input: Omit<GenerateReplyInput, "model">,
-  options: Omit<FallbackOptions, "targets"> = {},
+  options: FallbackOptions = {},
 ): Promise<TextFallbackResult> {
   let served: AiTargetSummary | null = null;
 

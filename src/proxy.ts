@@ -52,6 +52,8 @@ export function proxy(request: NextRequest): NextResponse {
 export const config = {
   matcher: [
     "/api/account",
+    "/api/chat",
+    "/api/email/:path*",
     "/api/session",
     "/api/inviter",
     "/api/payments/:path*",

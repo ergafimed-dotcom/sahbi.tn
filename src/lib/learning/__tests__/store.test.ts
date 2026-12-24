@@ -97,11 +97,12 @@ const lessonRow = {
 };
 
 describe("createSupabaseLearningStore", () => {
-  it("writes a signal through the RPC with the scrubbed draft", async () => {
+  it("writes a signal through the RPC with the scrubbed draft and a real uuid", async () => {
     const { client, calls } = fakeClient({
       rpc: async () => ({ data: "signal-1", error: null }),
     });
     const store = createSupabaseLearningStore(client);
+    const messageUuid = "11111111-1111-4111-8111-111111111111";
 
     await store.addSignal(
       "user-1",
@@ -112,7 +113,7 @@ describe("createSupabaseLearningStore", () => {
         excerpt: "موش هكا",
         payload: { lesson_key: "correction" },
       },
-      { messageId: "msg-1" },
+      { messageId: messageUuid },
     );
 
     expect(calls).toHaveLength(1);
@@ -122,8 +123,48 @@ describe("createSupabaseLearningStore", () => {
       p_signal_type: "correction",
       p_fingerprint: "fp",
       p_excerpt: "موش هكا",
-      p_message_id: "msg-1",
+      p_message_id: messageUuid,
     });
+  });
+
+  it("drops a WhatsApp wamid instead of sending a non-uuid to the RPC", async () => {
+    const { client, calls } = fakeClient({
+      rpc: async () => ({ data: "signal-1", error: null }),
+    });
+    const store = createSupabaseLearningStore(client);
+
+    await store.addSignal(
+      "user-1",
+      { type: "correction", key: "correction", fingerprint: "fp", payload: {} },
+      { messageId: "wamid.HBgMNTQ5NgIBAhI" },
+    );
+
+    expect(calls[0]?.args[0]).toMatchObject({ p_message_id: null });
+  });
+
+  it("reads recent messages oldest first for the daily self-critique", async () => {
+    const { client, calls } = fakeClient({
+      result: {
+        data: [
+          { role: "assistant", content: "جواب جديد", created_at: "2026-12-24T10:00:05.000Z" },
+          { role: "user", content: "سؤال", created_at: "2026-12-24T10:00:00.000Z" },
+          { role: "system", content: "ignored", created_at: "2026-12-24T09:59:59.000Z" },
+        ],
+        error: null,
+      },
+    });
+    const store = createSupabaseLearningStore(client);
+
+    const turns = await store.readRecentMessages?.("2026-12-23T10:00:00.000Z", 120);
+
+    expect(turns).toEqual([
+      { role: "user", text: "سؤال", createdAt: "2026-12-24T10:00:00.000Z" },
+      { role: "assistant", text: "جواب جديد", createdAt: "2026-12-24T10:00:05.000Z" },
+    ]);
+    expect(calls.map((call) => call.method)).toEqual(["select", "gte", "order", "limit"]);
+    expect(calls[1]?.args).toEqual(["created_at", "2026-12-23T10:00:00.000Z"]);
+    expect(calls[2]?.args).toEqual(["created_at", { ascending: false }]);
+    expect(calls[3]?.args).toEqual([120]);
   });
 
   it("reads only unprocessed signals inside the window, oldest first", async () => {

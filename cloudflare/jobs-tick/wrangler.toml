@@ -9,7 +9,9 @@ workers_dev = false
 crons = ["*/5 * * * *"]
 
 [vars]
-JOBS_TICK_URL = "https://sahbi.tn/api/jobs/run"
+# Direct Vercel production alias: sahbi.tn/* is currently served by the static
+# landing worker, so /api/* on the root domain returns 404.
+JOBS_TICK_URL = "https://sahbi-tn.vercel.app/api/jobs/run"
 
 # JOBS_TICK_SECRET is set with `wrangler secret put`, never in this file.
 # Its value must equal CRON_SECRET (or SAHBI_MCP_SECRET) on the Vercel project.

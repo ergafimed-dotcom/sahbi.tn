@@ -1,14 +1,16 @@
 /**
- * Pending integration per phone: when Sahbi sends a connect link for a
- * provider, a short-lived marker remembers WHICH provider the user is
- * linking. A bare "تم"/"done" then resolves deterministically instead of
- * reaching the language model, which used to guess (and claim success
- * without any verification). Files live in data/integrations/<digits>.json
- * next to the per-phone discussion memory. Never commit that folder.
+ * Pending integration per phone, stored in Supabase (`preferences`).
+ *
+ * When Sahbi sends a connect link for a provider, a short-lived marker
+ * remembers WHICH provider the user is linking. A bare "تم"/"done" then
+ * resolves deterministically instead of reaching the language model, which
+ * used to guess (and claim success without any verification).
+ *
+ * Serverless-safe: no local file, so the marker survives across Vercel
+ * instances and works without any machine-local process.
  */
 
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { createSupabaseMemoryService } from "@/memory";
 
 import { isIntegrationProvider, type IntegrationProvider } from "./integrations";
 
@@ -20,38 +22,15 @@ export interface PendingIntegration {
 /** A connect link is short-lived; an older marker is stale. */
 export const PENDING_TTL_MS = 30 * 60_000;
 
-export function integrationsDataDir(baseDir = process.cwd()): string {
-  return join(baseDir, "data", "integrations");
-}
+/** Internal preference key; hidden from the durable prompt block. */
+export const PENDING_INTEGRATION_PREF_KEY = "internal:composio_pending";
 
-export function pendingFileFor(phone: string, baseDir = process.cwd()): string {
-  const digits = phone.replace(/\D/g, "") || "unknown";
-  return join(integrationsDataDir(baseDir), `${digits}.json`);
-}
-
-/** Remembers the provider whose connect link was just sent to this phone. */
-export async function savePendingIntegration(
-  phone: string,
-  provider: IntegrationProvider,
-  baseDir = process.cwd(),
-): Promise<void> {
-  await mkdir(integrationsDataDir(baseDir), { recursive: true });
-  const payload: PendingIntegration = { provider, requestedAt: new Date().toISOString() };
-  await writeFile(pendingFileFor(phone, baseDir), JSON.stringify(payload), "utf8");
-}
-
-/** Fresh pending provider for this phone, or null (missing/stale/corrupt). */
-export async function loadPendingIntegration(
-  phone: string,
-  baseDir = process.cwd(),
+/** Pure parser, also used by tests. */
+export function parsePendingIntegration(
+  raw: string | null | undefined,
   now = Date.now(),
-): Promise<PendingIntegration | null> {
-  let raw: string;
-  try {
-    raw = await readFile(pendingFileFor(phone, baseDir), "utf8");
-  } catch {
-    return null;
-  }
+): PendingIntegration | null {
+  if (typeof raw !== "string" || raw.trim().length === 0) return null;
   try {
     const parsed = JSON.parse(raw) as { provider?: unknown; requestedAt?: unknown };
     if (typeof parsed.provider !== "string" || !isIntegrationProvider(parsed.provider)) return null;
@@ -64,10 +43,39 @@ export async function loadPendingIntegration(
   }
 }
 
-/** Drops the marker (after success, or when the user starts another link). */
-export async function clearPendingIntegration(
+/** Remembers the provider whose connect link was just sent to this phone. */
+export async function savePendingIntegration(
   phone: string,
-  baseDir = process.cwd(),
+  provider: IntegrationProvider,
 ): Promise<void> {
-  await rm(pendingFileFor(phone, baseDir), { force: true });
+  const memory = createSupabaseMemoryService();
+  const user = await memory.accounts.getOrCreateByPhone(phone);
+  const payload: PendingIntegration = { provider, requestedAt: new Date().toISOString() };
+  await memory.preferences.set(user.id, PENDING_INTEGRATION_PREF_KEY, JSON.stringify(payload));
+}
+
+/** Fresh pending provider for this phone, or null (missing/stale/corrupt). */
+export async function loadPendingIntegration(
+  phone: string,
+  now = Date.now(),
+): Promise<PendingIntegration | null> {
+  try {
+    const memory = createSupabaseMemoryService();
+    const user = await memory.accounts.getOrCreateByPhone(phone);
+    const pref = await memory.preferences.get(user.id, PENDING_INTEGRATION_PREF_KEY);
+    return parsePendingIntegration(pref?.value, now);
+  } catch {
+    return null;
+  }
+}
+
+/** Drops the marker (after success, or when the user starts another link). */
+export async function clearPendingIntegration(phone: string): Promise<void> {
+  try {
+    const memory = createSupabaseMemoryService();
+    const user = await memory.accounts.getOrCreateByPhone(phone);
+    await memory.preferences.remove(user.id, PENDING_INTEGRATION_PREF_KEY);
+  } catch {
+    // Best effort: a stale marker expires on its own after 30 minutes.
+  }
 }

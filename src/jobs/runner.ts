@@ -5,6 +5,8 @@ export interface DueJob {
   kind: string;
   payload: Record<string, unknown>;
   attempts: number;
+  /** Scheduled occurrence instant, when the store provides it. */
+  runAt?: string;
 }
 
 export interface JobStore {

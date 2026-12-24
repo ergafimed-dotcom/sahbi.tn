@@ -37,6 +37,12 @@ export const LESSON_RULES: Readonly<Record<string, LessonRule>> = {
     lesson:
       "إذا تعاود السؤال، الجواب السابق ما كانش واضح: ابدأ بالخلاصة المباشرة في سطر واحد، بعدها التفاصيل.",
   },
+  negative: {
+    category: "tone",
+    signature: "apologize-and-rephrase",
+    lesson:
+      "إذا المستخدم ما عجبوش الجواب، اعتذر باختصار وأعد الصياغة بجملة أوضح بلا ما تجادل.",
+  },
   tool_error: {
     category: "tool_usage",
     signature: "own-tool-failures",

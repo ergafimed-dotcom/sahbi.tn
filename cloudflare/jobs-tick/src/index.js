@@ -7,12 +7,12 @@
  * and the next run is 5 minutes away.
  *
  * Bindings:
- *   JOBS_TICK_URL    [vars]   default https://sahbi.tn/api/jobs/run
+ *   JOBS_TICK_URL    [vars]   default https://sahbi-tn.vercel.app/api/jobs/run
  *   JOBS_TICK_SECRET [secret] must equal CRON_SECRET (or SAHBI_MCP_SECRET)
  *                             of the Vercel project
  */
 
-const DEFAULT_URL = "https://sahbi.tn/api/jobs/run";
+const DEFAULT_URL = "https://sahbi-tn.vercel.app/api/jobs/run";
 
 async function tick(env) {
   const secret = typeof env.JOBS_TICK_SECRET === "string" ? env.JOBS_TICK_SECRET : "";

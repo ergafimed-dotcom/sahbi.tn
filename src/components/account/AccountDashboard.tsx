@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
 import { ConnectModal } from "@/components/connect/ConnectModal";
@@ -53,6 +54,8 @@ const TXT = {
     inviteTitle: "Inviter et gagner",
     inviteBlurb:
       "Partage ton lien : chaque personne qui ouvre un compte avec ton code te rapporte +25 crédits après vérification de son WhatsApp.",
+    inviteLocked:
+      "Les invitations et les +25 points s'activent après avoir lié ton numéro WhatsApp. Ton compte email garde ses 200 points : recharge ou passe à un plan supérieur quand tu veux.",
     inviteCode: "Ton code d’invitation",
     shareWhatsApp: "Partager sur WhatsApp",
     invitations: "Invitations",
@@ -92,6 +95,26 @@ const TXT = {
     copyFailed: "Copie impossible sur cet appareil.",
     accountNotFound: "Compte introuvable.",
     connectionFailed: "Connexion impossible.",
+    privacyTitle: "Mes données",
+    privacyBlurb:
+      "Supprime un rayon entier de tes données. La suppression est définitive et ne touche que ton compte.",
+    deletePages: "Pages et sites publiés",
+    deleteMemory: "Préférences et mémoire",
+    deleteTasks: "Tâches et rappels",
+    deleteIntegrations: "Applications liées",
+    deleteProjects: "Projets web",
+    confirmCategory: "Supprimer « {item} » ? C'est définitif.",
+    cancel: "Annuler",
+    deleting: "Suppression…",
+    deletedCount: "Supprimé ({count}).",
+    deleteFailed: "Suppression impossible. Réessaie.",
+    dangerTitle: "Zone danger",
+    dangerBlurb: "Action irréversible : le compte et tout ce qui s'y rattache disparaissent.",
+    dangerWarning:
+      "⚠️ Attention : ton compte et toutes tes données et historiques seront supprimés définitivement (pages, préférences, tâches, applications liées, projets, historique des conversations). Rien lié à toi ne sera conservé dans nos données.",
+    dangerButton: "Supprimer mon compte définitivement",
+    dangerConfirm: "Oui, tout supprimer",
+    dangerCancel: "Non, garder mon compte",
   },
   ar: {
     change: "بدّل",
@@ -123,6 +146,8 @@ const TXT = {
     inviteTitle: "ادعُ صاحبك واربح",
     inviteBlurb:
       "شارك رابطك: كل واحد يفتح حساب بكودك يربحك +25 نقطة من بعد ما يثبّت واتسابو.",
+    inviteLocked:
+      "الدعوات و+25 نقطة يتفعّلوا بعد ما تربط رقم واتساب حقيقي. حساب البريد يحافظ على 200 نقطة: اشحن ولا رقّي الباقة وقت ما تحب.",
     inviteCode: "كود الدعوة متاعك",
     shareWhatsApp: "شارك في واتساب",
     invitations: "الدعوات",
@@ -162,6 +187,26 @@ const TXT = {
     copyFailed: "ما نجمناش ننسخو في الجهاز هذا.",
     accountNotFound: "ما لقيناش الحساب.",
     connectionFailed: "ما نجمناش نتصلو.",
+    privacyTitle: "بياناتي",
+    privacyBlurb:
+      "تحب تحذف قسم كامل من بياناتك؟ الحذف نهائي وما يمسّ كان حسابك أنت.",
+    deletePages: "الصفحات والمواقع المنشورة",
+    deleteMemory: "التفضيلات والذاكرة",
+    deleteTasks: "المهام والتذكيرات",
+    deleteIntegrations: "التطبيقات المرتبطة",
+    deleteProjects: "المشاريع البرمجية",
+    confirmCategory: "تحذف « {item} »؟ الحذف نهائي.",
+    cancel: "إلغاء",
+    deleting: "جاري الحذف…",
+    deletedCount: "تحذف ({count}).",
+    deleteFailed: "ما نجمناش نحذفو. عاود.",
+    dangerTitle: "منطقة الخطر",
+    dangerBlurb: "عملية ما ترجعش: الحساب وكل ما مرتبط بيه يتنحّى.",
+    dangerWarning:
+      "⚠️ تحذير: سيتم حذف حسابك وجميع بياناتك وسجلاتك نهائياً (الصفحات، التفضيلات، المهام، التطبيقات المرتبطة، المشاريع، وسجل المحادثات)، ولن نحتفظ بأي شيء مرتبط بك في بياناتنا.",
+    dangerButton: "احذف حسابي نهائياً",
+    dangerConfirm: "نعم، احذف الكل",
+    dangerCancel: "لا، خلي حسابي",
   },
 } as const;
 
@@ -202,6 +247,7 @@ export function AccountDashboard({
   lang?: SiteLang;
 }) {
   const t = TXT[lang];
+  const router = useRouter();
   const [code, setCode] = useState<string | null>(null);
   const [summary, setSummary] = useState<AccountSummary | null>(null);
   const [identities, setIdentities] = useState<LinkedIdentity[]>([]);
@@ -213,6 +259,9 @@ export function AccountDashboard({
   const [ready, setReady] = useState(false);
   const [referralCopied, setReferralCopied] = useState(false);
   const [verifyCopied, setVerifyCopied] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   const load = useCallback(
     async (sessionCode: string): Promise<void> => {
@@ -306,6 +355,66 @@ export function AccountDashboard({
     setError(null);
   }
 
+  /** One category: the API re-resolves the owner from the code, never from us. */
+  async function eraseData(category: string, label: string): Promise<void> {
+    if (!code) return;
+    if (!window.confirm(t.confirmCategory.replace("{item}", label))) return;
+    setBusy(category);
+    setNotice(null);
+    setError(null);
+    try {
+      const response = await fetch("/api/account/erase", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ code, category }),
+      });
+      const payload = (await response.json().catch(() => ({}))) as {
+        error?: string;
+        removed?: Record<string, number>;
+      };
+      if (!response.ok) {
+        setError(payload.error ?? t.deleteFailed);
+        return;
+      }
+      const count = Object.values(payload.removed ?? {}).reduce(
+        (sum, value) => sum + (Number(value) || 0),
+        0,
+      );
+      setNotice(t.deletedCount.replace("{count}", String(count)));
+      await load(code);
+    } catch {
+      setError(t.connectionFailed);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  /** Danger Zone: erase the account, drop the stored session, leave. */
+  async function deleteAccount(): Promise<void> {
+    if (!code) return;
+    setBusy("account");
+    setError(null);
+    try {
+      const response = await fetch("/api/account/delete", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ code, confirm: "DELETE" }),
+      });
+      const payload = (await response.json().catch(() => ({}))) as { error?: string };
+      if (!response.ok) {
+        setError(payload.error ?? t.deleteFailed);
+        return;
+      }
+      signOut();
+      setConfirmDelete(false);
+      router.push("/");
+    } catch {
+      setError(t.connectionFailed);
+    } finally {
+      setBusy(null);
+    }
+  }
+
   if (!ready) return <div className="min-h-dvh" />;
 
   const shortRef = code ? (summary?.account.refs?.[code] ?? null) : null;
@@ -314,8 +423,10 @@ export function AccountDashboard({
   const inviteHref = summary
     ? whatsappLink(whatsappNumber, `Ahla ya Sahbi ! invite: ${summary.account.referralCode}`)
     : null;
-  const qrTarget = inviteHref ?? waHref ?? code ?? "";
   const hasVerifiedWhatsApp = linkedIdentities.some((item) => item.provider === "whatsapp");
+  // The invitation QR only exists for an account that can actually host
+  // children; otherwise the QR stays the WhatsApp activation link.
+  const qrTarget = (hasVerifiedWhatsApp ? inviteHref : null) ?? waHref ?? code ?? "";
 
   const plan: AccountPlan = summary?.account.plan ?? "free";
   const planDef = PLAN_DEFINITIONS[plan] ?? PLAN_DEFINITIONS.free;
@@ -537,6 +648,8 @@ export function AccountDashboard({
                     {t.inviteBlurb}
                   </p>
 
+                  {hasVerifiedWhatsApp ? (
+                  <>
                   <div className="mt-4">
                     <div className="flex items-end justify-between gap-3">
                       <p className="text-2xl font-black">
@@ -632,6 +745,12 @@ export function AccountDashboard({
                       </div>
                     ) : null}
                   </div>
+                  </>
+                  ) : (
+                    <p className="mt-4 rounded-2xl border-2 border-dashed border-[var(--fg)]/25 p-3 text-[10px] font-bold leading-relaxed text-[var(--fg)]/60">
+                      {t.inviteLocked}
+                    </p>
+                  )}
 
                   <div className="mt-5 border-t-2 border-dashed border-[var(--fg)]/15 pt-4">
                     <Eyebrow>{t.verifiedIdentities}</Eyebrow>
@@ -793,6 +912,77 @@ export function AccountDashboard({
                   <p className="mt-2 text-[10px] font-bold leading-relaxed text-[var(--fg)]/45">
                     {t.memoryLocked}
                   </p>
+                )}
+              </Card>
+
+              <Card className="mt-6 bg-[var(--card)]">
+                <h2 className="lab-display text-xl font-extrabold">{t.privacyTitle}</h2>
+                <p className="mt-2 text-[10px] font-bold leading-relaxed text-[var(--fg)]/45">
+                  {t.privacyBlurb}
+                </p>
+                {notice ? (
+                  <p className="mt-3 text-xs font-black text-[var(--accent)]">{notice}</p>
+                ) : null}
+                <div className="mt-4 grid gap-2 sm:grid-cols-2">
+                  {(
+                    [
+                      ["pages", t.deletePages],
+                      ["memory", t.deleteMemory],
+                      ["tasks", t.deleteTasks],
+                      ["integrations", t.deleteIntegrations],
+                      ["projects", t.deleteProjects],
+                    ] as Array<[string, string]>
+                  ).map(([category, label]) => (
+                    <button
+                      key={category}
+                      type="button"
+                      disabled={busy !== null}
+                      onClick={() => void eraseData(category, label)}
+                      className="rounded-full border-[3px] border-[var(--fg)] bg-[var(--bg)] px-4 py-2 text-[10px] font-black uppercase tracking-[0.12em] transition hover:bg-[var(--card-2)] disabled:opacity-40"
+                    >
+                      {busy === category ? t.deleting : label}
+                    </button>
+                  ))}
+                </div>
+              </Card>
+
+              <Card className="mt-6 border-[3px] border-[var(--accent)] bg-[var(--card)]">
+                <h2 className="lab-display text-xl font-extrabold text-[var(--accent)]">
+                  {t.dangerTitle}
+                </h2>
+                <p className="mt-2 text-[10px] font-bold leading-relaxed text-[var(--fg)]/45">
+                  {t.dangerBlurb}
+                </p>
+                {!confirmDelete ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(true)}
+                    className="mt-4 rounded-full border-[3px] border-[var(--accent)] bg-[var(--accent)] px-4 py-2 text-[10px] font-black uppercase tracking-[0.12em] text-white"
+                  >
+                    {t.dangerButton}
+                  </button>
+                ) : (
+                  <div className="mt-4 rounded-2xl border-[3px] border-[var(--accent)] bg-[var(--bg)] p-4">
+                    <p className="text-xs font-bold leading-relaxed">{t.dangerWarning}</p>
+                    <div className="mt-4 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={busy !== null}
+                        onClick={() => void deleteAccount()}
+                        className="rounded-full border-[3px] border-[var(--accent)] bg-[var(--accent)] px-4 py-2 text-[10px] font-black uppercase tracking-[0.12em] text-white disabled:opacity-40"
+                      >
+                        {busy === "account" ? t.deleting : t.dangerConfirm}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy !== null}
+                        onClick={() => setConfirmDelete(false)}
+                        className="rounded-full border-[3px] border-[var(--fg)] bg-[var(--bg)] px-4 py-2 text-[10px] font-black uppercase tracking-[0.12em] disabled:opacity-40"
+                      >
+                        {t.dangerCancel}
+                      </button>
+                    </div>
+                  </div>
                 )}
               </Card>
 

@@ -10,7 +10,7 @@ Use this before pointing the domain at production.
 - [ ] HTTPS certificate is active; HTTP redirects to HTTPS.
 - [ ] `NEXT_PUBLIC_SITE_URL=https://sahbi.tn`.
 - [ ] `NEXT_PUBLIC_WHATSAPP_NUMBER` is the real business number.
-- [ ] `vercel.json` has no cron (the scheduler moved to OpenBot).
+- [ ] `vercel.json` keeps the `/api/jobs/run` cron (currently `0 0 * * *`); note that reminders need a more frequent tick (external cron every few minutes) if due reminders must leave on time.
 
 ## 2. Environment
 
@@ -20,7 +20,6 @@ Server-only (never `NEXT_PUBLIC_`):
 - [ ] `SUPABASE_SERVICE_ROLE_KEY` (rotate if it was ever shared or pasted)
 - [ ] `GEMINI_API_KEY` (rotate if shared)
 - [ ] `SAHBI_MCP_SECRET` (fresh 32-byte random value per environment)
-- [ ] `OPENBOT_LOCAL_URL` / `OPENBOT_LOCAL_TOKEN` / `OPENBOT_AGENT_ID`
 - [ ] `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_ACCESS_TOKEN`,
       `WHATSAPP_PHONE_NUMBER_ID` (public Meta gateway)
 
@@ -45,15 +44,15 @@ Run `npm run check:env` and expect `[ok] preflight passed`.
 - [ ] Service-role key is not exposed in any client bundle.
 - [ ] A database backup/snapshot exists before launch.
 
-## 4. OpenBot
+## 4. OpenBot (MCP client only)
 
-- [ ] WhatsApp linked-device connection is enabled for the Sahbi agent.
-- [ ] MCP HTTP server registered: `https://sahbi.tn/api/mcp` with
+- [ ] MCP HTTP server registered: `https://sahbi-tn.vercel.app/api/mcp` with
       `Authorization: Bearer <SAHBI_MCP_SECRET>`.
-- [ ] The agent can list and call the five `sahbi_*` tools.
+- [ ] The agent can list and call the 21 `sahbi_*` tools.
 - [ ] System instructions include the CONNECT/linking and billing rules.
 - [ ] Sub-agents have only the tools they need.
-- [ ] Optional: *Local scripts* enabled only if the automation API is needed.
+- [ ] The public WhatsApp channel does not depend on OpenBot (it posts to
+      `/api/whatsapp/webhook` and answers through `src/brain/`).
 
 ## 5. Security
 
@@ -75,13 +74,12 @@ Run `npm run check:env` and expect `[ok] preflight passed`.
 - [ ] `npm test`
 - [ ] `npm run build`
 - [ ] MCP smoke test:
-      `curl -s https://sahbi.tn/api/mcp -H "Authorization: Bearer $SAHBI_MCP_SECRET" -H "content-type: application/json" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'`
-- [ ] `npm run check:openbot` lists the agent (and `-- --send` answers OK).
+      `curl -s https://sahbi-tn.vercel.app/api/mcp -H "Authorization: Bearer $SAHBI_MCP_SECRET" -H "content-type: application/json" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'`
 - [ ] `/api/jobs/run` is reachable with the Bearer secret and a cron/routine
       calls it every few minutes for reminders.
 - [ ] Meta callback `https://sahbi.tn/api/whatsapp/webhook` is verified and
       subscribed to `messages`; a real inbound message round-trips.
-- [ ] `npm run test:e2e:openbot -- --yes` (18 checks: bridge, +35 WhatsApp and
+- [ ] `npm run test:e2e:bridge -- --yes` (bridge +35 WhatsApp and
       identity, pending -> qualified +75, duplicates; it deletes its test accounts).
 - [ ] Live WhatsApp test following `docs/FIELD_TEST.md` (3 cases: link +35,
       memory/billing, qualified referral +75), with cleanup.

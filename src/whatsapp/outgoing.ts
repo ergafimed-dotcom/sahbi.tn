@@ -15,6 +15,7 @@
 
 import { needsExternalPage } from "@/lib/pages/answer";
 import { sanitizeOutgoingLinks, type OutgoingLinkCheck } from "@/lib/pages/links";
+import { stripLeakedToolTraces, TOOL_TRACE_FALLBACK } from "@/lib/text/tool-trace";
 
 import { chunkPauseMs } from "./rhythm";
 
@@ -62,7 +63,16 @@ export function createOutgoingTextSender(deps: OutgoingTextDeps) {
   return async function sendOutgoingText(
     input: SendOutgoingTextInput,
   ): Promise<{ ids: string[]; text: string }> {
+    // Last gate before anything is published or sent: internal tool-call
+    // syntax (declaration:default_api:...) must never reach a user.
     let finalText = input.text;
+    const withoutTrace = stripLeakedToolTraces(finalText);
+    if (withoutTrace !== finalText.trim()) {
+      deps.logger?.warn?.("whatsapp.tool_trace_stripped", {
+        removed: Math.max(0, finalText.length - withoutTrace.length),
+      });
+      finalText = withoutTrace.length > 0 ? withoutTrace : TOOL_TRACE_FALLBACK;
+    }
     const fresh = new Set(input.exemptLinks ?? []);
 
     if (deps.publishPage && needsExternalPage(finalText)) {

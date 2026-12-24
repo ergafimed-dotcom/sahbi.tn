@@ -13,7 +13,9 @@ import { rm } from "node:fs/promises";
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 
-import { pendingFileFor } from "@/lib/composio/pending";
+import { clearPendingIntegration } from "@/lib/composio/pending";
+import { createSupabaseMemoryService } from "@/memory";
+import { PROMO_LAST_SHOWN_PREF_KEY } from "@/lib/promo/promo";
 import { pendingReminderFile } from "@/whatsapp/pending-reminders";
 
 export const DELETION_CODE_TTL_MS = 15 * 60_000;
@@ -37,7 +39,14 @@ export interface DeletionRow {
 /** Removes every local trace of one phone (pending-state files only). */
 async function eraseLocalMemory(phone: string, baseDir = process.cwd()): Promise<void> {
   await rm(pendingReminderFile(phone, baseDir), { force: true }).catch(() => {});
-  await rm(pendingFileFor(phone, baseDir), { force: true }).catch(() => {});
+  await clearPendingIntegration(phone).catch(() => {});
+  try {
+    const memory = createSupabaseMemoryService();
+    const user = await memory.accounts.getOrCreateByPhone(phone);
+    await memory.preferences.remove(user.id, PROMO_LAST_SHOWN_PREF_KEY);
+  } catch {
+    // Best effort: the Supabase account purge removes remaining rows.
+  }
 }
 
 export function generateDeletionCode(): string {

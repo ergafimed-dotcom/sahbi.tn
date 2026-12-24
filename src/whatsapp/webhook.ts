@@ -33,10 +33,6 @@ export interface InboundStore {
   countRecent?(phone: string, sinceIso: string): Promise<number>;
 }
 
-export interface AgentForwarder {
-  sendToAgent(input: { text: string; clientMessageId: string }): Promise<string>;
-}
-
 /** Voice-note support: download the media, then transcribe it. */
 export interface MediaPipeline {
   download(input: { mediaId: string; mimeType: string }): Promise<{
@@ -65,8 +61,8 @@ export interface IdentityLookup {
 
 /**
  * Deterministic invite handling: a SAHBI-XXXXXX message is answered by
- * code (with the reply text to send back), never by the LLM agent, so it
- * cannot fall silent when the agent bridge is down.
+ * code (with the reply text to send back), never by the LLM brain, so it
+ * cannot fall silent when the model is unavailable.
  */
 export interface InviteResolver {
   resolve(input: { phone: string; code: string }): Promise<string>;
@@ -154,8 +150,6 @@ export interface WebhookDeps {
   verifyToken: string;
   appSecret: string;
   inbound: InboundStore;
-  /** Optional legacy OpenBot agent; absent on serverless deployments. */
-  agent?: AgentForwarder;
   sender: ReplySender;
   identity?: IdentityLookup;
   invites?: InviteResolver;
@@ -175,39 +169,16 @@ export interface WebhookDeps {
    */
   newerInbound?(input: { phone: string; messageId: string }): Promise<boolean>;
   /**
-   * Recent conversation of THIS sender only, injected after the agent
-   * context reset so continuity survives without any other sender's
-   * history. Null when the sender has no recorded history yet.
-   */
-  userContext?(phone: string): Promise<string | null>;
-  /**
    * Image path, tried before any text reply: returns a drawn image (sent as a
    * real WhatsApp image), a text answer, or null when the message is not an
    * image request. A throw falls through to the text paths after logging.
    */
-  imageReply?(input: { phone: string; text: string }): Promise<ImageReply | null>;
-  /**
-   * Turns the agent's final answer into a real WhatsApp image when it carries
-   * a direct image URL. Returns true when the image was delivered, false to
-   * fall back to sending the answer as text.
-   */
-  deliverImageFromAnswer?(input: {
+  imageReply?(input: {
     phone: string;
-    answer: string;
-    /** Turn start (ms): only files written during this turn are delivered. */
-    since?: number;
-  }): Promise<boolean>;
-  /**
-   * Publishes an over-long or code-heavy agent answer on the user's page and
-   * sends only the link. True means the text must not be sent as a message.
-   */
-  deliverLongAnswer?(input: { phone: string; answer: string }): Promise<boolean>;
-  /** Persists one agent exchange in the per-user local memory. */
-  rememberExchange?(input: {
-    phone: string;
-    userText: string;
-    answer: string;
-  }): Promise<void>;
+    text: string;
+    /** Source image for an edit / img2img request (WhatsApp image message). */
+    image?: { bytes: Uint8Array; mimeType: string };
+  }): Promise<ImageReply | null>;
   /**
    * On-demand voice reply. Called only when a spoken answer can be delivered
    * (sender supports audio) and after the brain produced its answer; the
@@ -231,8 +202,7 @@ export interface WebhookDeps {
   recordVoiceReply?(input: { phone: string; text: string }): Promise<void>;
   /**
    * The single brain: unified context + native tool calling. Null/empty means
-   * "nothing to answer", a throw is answered honestly (never silently falls
-   * back to the shared OpenBot agent).
+   * "nothing to answer"; a throw is answered honestly.
    */
   brainReply?(input: {
     phone: string;
@@ -320,17 +290,38 @@ export function reactionFor(text: string): string | null {
   return null;
 }
 
-/** Sent when the agent bridge is unreachable, instead of staying silent. */
-export const AGENT_DOWN_MESSAGE =
-  "Semahni Sahbi, ma najamch njawb taw 😎\n3awed ab3athli message ba3d chweya🙏 sahbi.tn";
-
-/** True when the text carries something the agent can resolve as an account. */
+/** True when the text carries something the brain can resolve as an account. */
 export function carriesPairingCode(text: string): boolean {
   return (
     /\bref\s*[:\-]?\s*[A-Z0-9]{4,}/i.test(text) ||
-    /\binvite?\s*[:\-]?\s*SAHBI-[A-Z0-9]{4,}/i.test(text) ||
-    /\bSAHBI-[A-Z0-9]{4,}\b/i.test(text)
+    /WA[.\-_\s]?ME[.\-_\s]?REF/i.test(text) ||
+    /\binvite?\s*[:\-]?\s*SAHBI[-_\s]?[A-Z0-9]{4,}/i.test(text) ||
+    /\bSAHBI[-_\s]?[A-Z0-9]{4,}\b/i.test(text)
   );
+}
+
+/**
+ * Extracts one code from any message text (bare, or inside the pre-filled
+ * WhatsApp sentences sent by the site):
+ *   SAHBI-XXXXXX       -> father code: WhatsApp chat activation + invitation
+ *   WA.ME-REF-XXXXXX   -> short conversion ref (wa.me); 8 characters are the
+ *                         legacy form shared during the 0036 swap
+ * The SAHBI code wins when both appear: it is the one that activates.
+ */
+export function extractInviteCode(text: string): string | null {
+  const chat = text.match(/(?:^|[^A-Z0-9-])(SAHBI[-_\s]?[A-Z0-9]{6})(?![A-Z0-9])/i);
+  if (chat?.[1]) {
+    const body = chat[1].toUpperCase().replace(/[^A-Z0-9]/g, "").slice(-6);
+    return `SAHBI-${body}`;
+  }
+  const referral = text.match(
+    /(?:^|[^A-Z0-9.\-])(WA[.\-_\s]?ME[.\-_\s]?REF[-._\s]?[A-Z0-9]{6,8})(?![A-Z0-9])/i,
+  );
+  if (referral?.[1]) {
+    const body = referral[1].toUpperCase().replace(/[^A-Z0-9]/g, "").replace(/^WAMEREF/, "");
+    return `WA.ME-REF-${body}`;
+  }
+  return null;
 }
 
 /**
@@ -506,7 +497,7 @@ export async function handleMetaWebhook(
     }
 
     // Pairing-only gate: an unknown number gets the onboarding text, not the
-    // agent (and no LLM tokens), unless it brings a ref/invite to resolve.
+    // brain (and no LLM tokens), unless it brings a ref/invite to resolve.
     let linked = true;
     if (deps.identity) {
       try {
@@ -555,13 +546,10 @@ export async function handleMetaWebhook(
     }
 
     // Deterministic invite handling, before any LLM call and before the
-    // typing feedback: a code-shaped message always gets a coded reply.
-    const inviteMatch = entryText
-      .trim()
-      .match(/^(?:invite\s*:\s*|ref\s*:?\s*)?(SAHBI-[A-F0-9]{6})$/i);
-    const matchedCode = inviteMatch?.[1];
-    if (matchedCode && deps.invites) {
-      const code = matchedCode.toUpperCase();
+    // typing feedback: any message containing a SAHBI-XXXXXX code (bare or
+    // inside the website's pre-filled sentence) always gets a coded reply.
+    const code = extractInviteCode(entryText);
+    if (code && deps.invites) {
       // Keep the conversation log coherent without storing the code itself.
       if (deps.recordMessage) {
         await bestEffort(
@@ -623,6 +611,61 @@ export async function handleMetaWebhook(
         }, TYPING_RENEW_MS)
       : null;
 
+    // Long work warning: after ACK_DELAY_MS the user gets a short "I'm on it"
+    // note, and it always lands before the result returned by `work`.
+    const runWithAck = async <T>(work: () => Promise<T>): Promise<T> => {
+      let ackPromise: Promise<void> | null = null;
+      const ackTimer =
+        timers.setTimeout?.(() => {
+          ackPromise = bestEffort(
+            () =>
+              deps.sender.send({
+                to: phone,
+                text: pickWorkingAck(message.messageId, phone),
+              }),
+            "whatsapp.ack_failed",
+          );
+        }, ACK_DELAY_MS) ?? null;
+      try {
+        return await work();
+      } finally {
+        if (ackTimer !== null) timers.clearTimeout?.(ackTimer);
+        if (ackPromise) await ackPromise;
+      }
+    };
+
+    // Shared delivery for the image path (drawn image or short text answer).
+    const sendImageReply = async (reply: ImageReply): Promise<void> => {
+      try {
+        if (reply.kind === "text") {
+          await deps.sender.send({ to: phone, text: reply.text });
+        } else {
+          await deps.sender.sendImage!({
+            to: phone,
+            bytes: reply.bytes,
+            mimeType: reply.mimeType,
+            caption: reply.caption,
+          });
+        }
+        await deps.inbound.finish(eventId, "done");
+        logger.info("whatsapp.image_processed", { message_id: message.messageId });
+      } catch (error) {
+        logger.error("whatsapp.image_send_failed", {
+          message_id: message.messageId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        await bestEffort(
+          () =>
+            deps.sender.send({
+              to: phone,
+              text: pickVariant(DELIVERY_FAILURE_REPLIES),
+            }),
+          "whatsapp.send_failed",
+        );
+        await deps.inbound.finish(eventId, "failed");
+      }
+    };
+
     try {
       let userText: string;
       try {
@@ -637,11 +680,48 @@ export async function handleMetaWebhook(
           const transcript = await deps.media.transcribe(media);
           userText = `[voice] ${transcript}`;
         } else {
-          if (!deps.media?.analyze) throw new Error("media analyze not configured");
+          if (!deps.media) throw new Error("media pipeline not configured");
           const media = await deps.media.download({
             mediaId: message.mediaId,
             mimeType: message.mimeType,
           });
+          // An image with a caption may be an edit request ("حوّلها لرسمة..."):
+          // try the image path first so no vision call is wasted on it.
+          if (message.kind === "image" && message.caption && deps.imageReply) {
+            let early: ImageReply | null = null;
+            try {
+              early = await runWithAck(() =>
+                deps.imageReply!({
+                  phone,
+                  text: message.caption!,
+                  image: { bytes: media.bytes, mimeType: media.mimeType },
+                }),
+              );
+            } catch (error) {
+              logger.warn("whatsapp.image_failed", {
+                message_id: message.messageId,
+                error: error instanceof Error ? error.message : String(error),
+              });
+            }
+            if (early?.kind === "image" && !deps.sender.sendImage) early = null;
+            if (early) {
+              if (deps.recordMessage) {
+                await bestEffort(
+                  () =>
+                    deps.recordMessage!({
+                      phone,
+                      waMessageId: message.messageId,
+                      role: "user",
+                      content: `[image] ${message.caption}`,
+                    }),
+                  "whatsapp.record_inbound_failed",
+                );
+              }
+              await sendImageReply(early);
+              return;
+            }
+          }
+          if (!deps.media.analyze) throw new Error("media analyze not configured");
           const analysis = await deps.media.analyze({
             phone,
             bytes: media.bytes,
@@ -670,7 +750,7 @@ export async function handleMetaWebhook(
 
       // Quoted-reply support: Meta only sends the quoted message id, so
       // resolve its text from our own conversation log and show it to the
-      // agent. Without this the agent literally cannot see what the
+      // brain. Without this the brain literally cannot see what the
       // sender is answering to.
       let quotedResolved: string | null = null;
       if (message.kind === "text" && message.quotedId && deps.quotedText) {
@@ -772,7 +852,7 @@ export async function handleMetaWebhook(
       if (deps.imageReply) {
         let image: ImageReply | null = null;
         try {
-          image = await deps.imageReply({ phone, text: plainText });
+          image = await runWithAck(() => deps.imageReply!({ phone, text: plainText }));
         } catch (error) {
           logger.warn("whatsapp.image_failed", {
             message_id: message.messageId,
@@ -781,45 +861,14 @@ export async function handleMetaWebhook(
         }
         if (image?.kind === "image" && !deps.sender.sendImage) image = null;
         if (image) {
-          try {
-            if (image.kind === "text") {
-              await deps.sender.send({ to: phone, text: image.text });
-            } else {
-              await deps.sender.sendImage!({
-                to: phone,
-                bytes: image.bytes,
-                mimeType: image.mimeType,
-                caption: image.caption,
-              });
-            }
-            await deps.inbound.finish(eventId, "done");
-            logger.info("whatsapp.image_processed", { message_id: message.messageId });
-            return;
-          } catch (error) {
-            logger.error("whatsapp.image_send_failed", {
-              message_id: message.messageId,
-              error: error instanceof Error ? error.message : String(error),
-            });
-            await bestEffort(
-              () =>
-                deps.sender.send({
-                  to: phone,
-                  text: pickVariant(DELIVERY_FAILURE_REPLIES),
-                }),
-              "whatsapp.send_failed",
-            );
-            await deps.inbound.finish(eventId, "failed");
-            return;
-          }
+          await sendImageReply(image);
+          return;
         }
       }
 
-      // Legacy/degraded agent path (no brain wired): voice notes enter it with
-      // their transcript, so reminders and short answers work the same for
-      // spoken and typed messages.
       // Main path: ONE brain (Supabase context + native tool calling, tools
       // dispatched in-process with the server-side identity). A failure is
-      // answered honestly; it never silently falls back to the shared agent.
+      // answered honestly.
       if (deps.brainReply) {
         try {
           const reply = await deps.brainReply({
@@ -875,107 +924,10 @@ export async function handleMetaWebhook(
         }
       }
 
-      // Legacy/degraded mode only: deployments that wire no brain still use
-      // the OpenBot agent below. Production always provides brainReply, so
-      // the split this file used to have is gone from the real path.
-      let contextBlock = "";
-      if (deps.userContext) {
-        const recent = await deps.userContext(phone).catch(() => null);
-        if (recent) {
-          contextBlock = `Contexte récent de cet utilisateur uniquement (ne jamais mentionner un autre utilisateur) :\n${recent}\n`;
-        }
-      }
-
-      // A voice note reaches the agent as text: say so, otherwise it
-      // answers "I cannot hear audio" instead of using the transcript.
-      const voiceHint =
-        message.kind === "audio"
-          ? " L'entrée [voice] ci-dessous est la transcription d'un message vocal : réponds à son contenu, ne demande pas d'audio ni de texte."
-          : "";
-
-      const agentText = `[WhatsApp ${phone} | message_id ${message.messageId}] Utilisateur unique ${phone}. Ignore tout contexte d'autres utilisateurs. Commence par sahbi_get_user_context avec ce numéro. Ne mentionne jamais le solde, le code d'invitation ou le plan sauf si l'utilisateur demande explicitement les détails de son compte. Langue : réponds dans la langue du message. Si darja tunisienne, niveau advanced : grammaire tunisienne naturelle (ما...ش، موش، باش، قاعد، فمّة)، aucun mélange marocain/algérien/levantin, emprunts français courants seulement si naturels, ton adapté à la personne, et zéro fait inventé : si l'info manque, dis-le clairement.${voiceHint}\n${contextBlock}${userText}`;
-      const legacyAgent = deps.agent;
-      if (!legacyAgent) {
-        // No legacy agent wired (serverless deployment): the brain already had
-        // its chance above, so nothing else can answer this turn.
-        logger.warn("whatsapp.agent_missing", { message_id: message.messageId });
-        await deps.inbound.finish(eventId, "done");
-        return;
-      }
-      try {
-
-        // Long agent work (Canva, deep search...): after a few seconds send
-        // a short "this may take a while" note, then the result when ready.
-        let ackPromise: Promise<void> | null = null;
-        const ackTimer =
-          timers.setTimeout?.(() => {
-            ackPromise = bestEffort(
-              () =>
-                deps.sender.send({
-                  to: phone,
-                  text: pickWorkingAck(message.messageId, phone),
-                }),
-              "whatsapp.ack_failed",
-            );
-          }, ACK_DELAY_MS) ?? null;
-        let answer: string;
-        const turnStartedAt = Date.now();
-        try {
-          // The legacy fallback agent is only used when no brain is wired.
-          // Each message carries this sender's own recent context; there is
-          // no shared-chat reset in the main path anymore.
-          answer = await legacyAgent.sendToAgent({
-            text: agentText,
-            clientMessageId: eventId,
-          });
-        } finally {
-          if (ackTimer !== null) timers.clearTimeout?.(ackTimer);
-        }
-        // Keep the order: the reassurance always lands before the answer.
-        if (ackPromise) await ackPromise;
-        // The agent path must write its turns too, otherwise the next
-        // message loses what was just done.
-        if (deps.rememberExchange) {
-          await bestEffort(
-            () =>
-              deps.rememberExchange!({
-                phone,
-                userText,
-                answer: stripClosingPressure(answer),
-              }),
-            "whatsapp.remember_exchange_failed",
-          );
-        }
-        let deliveredAsImage = false;
-        if (deps.deliverImageFromAnswer) {
-          deliveredAsImage = await deps
-            .deliverImageFromAnswer({ phone, answer, since: turnStartedAt })
-            .catch(() => false);
-        }
-        let deliveredAsPage = false;
-        if (!deliveredAsImage && deps.deliverLongAnswer) {
-          deliveredAsPage = await deps
-            .deliverLongAnswer({ phone, answer })
-            .catch(() => false);
-        }
-        if (!deliveredAsImage && !deliveredAsPage && answer.trim().length > 0) {
-          await deps.sender.send({ to: phone, text: stripClosingPressure(answer) });
-        }
-        await deps.inbound.finish(eventId, "done");
-        logger.info("whatsapp.processed", { message_id: message.messageId });
-      } catch (error) {
-        // Never stay silent on an agent failure: tell the person to retry.
-        try {
-          await deps.sender.send({ to: phone, text: AGENT_DOWN_MESSAGE });
-        } catch {
-          // Already logged below; the send failure must not mask the cause.
-        }
-        await deps.inbound.finish(eventId, "failed");
-        logger.error("whatsapp.processing_failed", {
-          message_id: message.messageId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
+      // No brain wired (misconfigured deployment): nothing else can answer
+      // this turn. Mark it done so the user is not spammed by retries.
+      logger.warn("whatsapp.brain_missing", { message_id: message.messageId });
+      await deps.inbound.finish(eventId, "done");
     } finally {
       if (typingTimer !== null) timers.clearInterval(typingTimer);
     }

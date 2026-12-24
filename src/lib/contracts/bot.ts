@@ -20,6 +20,10 @@ export interface BotCopy {
   referralReward?: string;
   referralCapped?: string;
   arabicInvite?: string;
+  promo?: string;
+  promoDetail?: string;
+  promoStartedAt?: string;
+  promoUntil?: string;
 }
 
 export interface BotConfigView {

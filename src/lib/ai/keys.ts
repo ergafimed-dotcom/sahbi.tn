@@ -25,7 +25,16 @@ import {
   type OpenRouterModelConfig,
 } from "./model-matrix";
 
-export const AI_TASKS = ["vision", "audio", "chat", "writing", "drafting", "complex", "code"] as const;
+export const AI_TASKS = [
+  "vision",
+  "audio",
+  "chat",
+  "site_chat",
+  "writing",
+  "drafting",
+  "complex",
+  "code",
+] as const;
 export type AiTask = (typeof AI_TASKS)[number];
 
 export function isAiTask(value: string): value is AiTask {

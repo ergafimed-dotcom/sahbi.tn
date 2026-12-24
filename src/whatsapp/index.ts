@@ -1,4 +1,4 @@
-/** Public WhatsApp channel layer (Meta Cloud API <-> OpenBot agent). */
+/** Public WhatsApp channel layer (Meta Cloud API <-> single brain). */
 
 export {
   chunkMetaText,
@@ -7,6 +7,7 @@ export {
   sendMetaDocument,
   sendMetaImage,
   sendMetaReaction,
+  sendMetaTemplate,
   sendMetaText,
   sendMetaTypingIndicator,
   sendMetaVoice,
@@ -17,7 +18,6 @@ export {
   handleMetaVerification,
   handleMetaWebhook,
   MAX_WEBHOOK_BYTES,
-  type AgentForwarder,
   type InboundStore,
   type MediaPipeline,
   type ReplySender,
@@ -50,11 +50,23 @@ export {
   parseReminderRequest,
   type ReminderRequest,
 } from "./reminders";
-export { parseImageRequest, findImageUrl, wantsHighResolution, type ImageIntent } from "./images";
+export {
+  parseImageRequest,
+  parseImageEditRequest,
+  findImageUrl,
+  wantsHighResolution,
+  type ImageIntent,
+  type ImageEditIntent,
+} from "./images";
 export {
   parseMemoryCommand,
   parseMinutes,
   type MemoryCommand,
 } from "./memory-commands";
+export {
+  extractClockTimes,
+  parseRecurrenceRequest,
+  type RecurrenceRequest,
+} from "./recurrence";
 export { parsePageEditRequest, parseWebRequest, type PageEditRequest, type WebRequest } from "./web-requests";
 export { friendshipDuration } from "./friendship";

@@ -12,6 +12,49 @@ export { trimMessagesPerUser, MESSAGES_RETENTION_KEEP } from "./retention";
 export { createSupabaseJobStore } from "./supabase-store";
 export { createTaskWithReminder, type CreateTaskInput, type CreatedTask } from "./tasks";
 export {
+  describeRecurrence,
+  formatLocalTime,
+  nextOccurrence,
+  nextOccurrenceDetail,
+  normalizeRecurrenceRule,
+  prepareRuleForCreation,
+  MIN_RECURRENCE_MINUTES,
+  WEEKDAY_LABELS,
+  type DailyTime,
+  type NextOccurrenceDetail,
+  type RecurrenceRule,
+} from "./recurrence";
+export {
+  findCityInText,
+  nextPrayerOccurrence,
+  PRAYER_LABELS,
+  PRAYER_NAMES,
+  prayerTimesForDate,
+  resolveCity,
+  TUNISIA_CITIES,
+  type PrayerName,
+} from "./prayer-times";
+export {
+  cancelAllRecurringTasks,
+  cancelRecurringTasks,
+  createRecurringExecutor,
+  createRecurringTask,
+  enqueueRecurringOccurrence,
+  listRecurringTasks,
+  recurrenceReminderText,
+  type CancelRecurringInput,
+  type CreateRecurringTaskInput,
+  type CreatedRecurringTask,
+  type RecurringContext,
+  type RecurringTask,
+} from "./recurring-tasks";
+export {
+  createReminderSender,
+  isWhatsAppSessionWindowError,
+  type ReminderSender,
+  type ReminderSenderConfig,
+} from "./reminder-delivery";
+export {
   composeCheckIn,
   createFollowUpExecutor,
   estimateNextDelayMs,

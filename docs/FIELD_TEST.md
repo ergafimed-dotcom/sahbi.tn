@@ -1,8 +1,8 @@
 > **CONFIDENTIEL | Usage interne uniquement.** Ne pas publier.
 
-# الاختبار الميداني الحي — OpenBot + WhatsApp
+# الاختبار الميداني الحي — واتساب + العقل + جسر MCP
 
-الغرض: التحقق من مسار واحد كامل: رسالة واتساب حقيقية → وكيل OpenBot → أدوات Sahbi MCP → Supabase → الرد على واتساب، مع مراقبة الكريديت والذاكرة والإحالات.
+الغرض: التحقق من مسار واحد كامل: رسالة واتساب حقيقية → `/api/whatsapp/webhook` → العقل والأدوات الداخلية → Supabase → الرد على واتساب، مع مراقبة الكريديت والذاكرة والإحالات. (جسر MCP للوكلاء الخارجيين يُختبر منفصلاً في القسم 1.)
 
 ## 0. الشروط الحالية
 
@@ -11,18 +11,18 @@
 | تطبيق Next.js | يعمل على `http://localhost:3000` (و `http://192.168.1.132:3000`) |
 | `SAHBI_MCP_SECRET` | مضبوط في `.env.local` |
 | Supabase | الهجرات `0001`–`0008` مطبّقة على `<project-ref>` |
-| `/api/mcp` | يعمل: `initialize` و`tools/list` (5 أدوات) و`tools/call` |
-| اتصال واتساب في OpenBot | نشط (linked device) |
-| تسجيل MCP في وكيل OpenBot | **لم يتم بعد** — خطوة يدوية على المالك |
+| `/api/mcp` | يعمل: `initialize` و`tools/list` (21 أداة) و`tools/call` |
+| قناة واتساب العامة | Meta Cloud API → `/api/whatsapp/webhook` (لا تحتاج OpenBot) |
+| تسجيل MCP في وكيل OpenBot (اختياري) | خطوة يدوية على المالك |
 
-## 1. تهيئة OpenBot (مرة واحدة)
+## 1. تهيئة جسر MCP لوكيل OpenBot (اختياري)
 
-1. افتح OpenBot → الوكيل **Sahbi de FX** → إعدادات الوكيل.
+1. افتح OpenBot → الوكيل المطلوب → إعدادات الوكيل.
 2. MCP/Tools → أضف خادم **HTTP**:
-   - URL: `http://localhost:3000/api/mcp`
+   - URL محلياً: `http://localhost:3000/api/mcp` — أو الإنتاج: `https://sahbi-tn.vercel.app/api/mcp`
    - Header: `Authorization: Bearer <SAHBI_MCP_SECRET>` (القيمة في `.env.local`)
 3. أضف تعليمات النظام (انظر `docs/OPENBOT_BRIDGE.md`).
-4. تأكد أن الأدوات الخمس ظاهرة للوكيل.
+4. تأكد أن الأدوات الـ21 ظاهرة للوكيل.
 
 ## 2. الحالات الثلاث
 
@@ -31,7 +31,7 @@
    `Ahla ya Sahbi ! invite: SAHBI-XXXXXX`
    (أو كود CONNECT إن كان لديك حساب على الموقع).
 2. المتوقع:
-   - الوكيل يستدعي `sahbi_link_account`.
+   - المسار الحتمي (`link_whatsapp_to_account`) أو أداة `sahbi_link_account` يربط الرقم.
    - الرد يذكر أن الحساب ارتبط.
    - في `/compte`: يظهر رقم واتساب في «WhatsApp lié» ومعه **+35** مرة واحدة.
    - في `account_linked_identities`: صف `provider = whatsapp`.
@@ -106,11 +106,11 @@ delete from public.users where phone = '+216…<test>';
 rollback; -- بعد المراجعة استبدلها بـ commit
 ```
 
-بديل آلي: `npm run test:e2e:openbot -- --yes` ينشئ حساباته الاختبارية ويحذفها بنفسه.
+بديل آلي: `npm run test:e2e:bridge -- --yes` ينشئ حساباته الاختبارية ويحذفها بنفسه.
 
 ## 5. معايير القبول
 
-- [ ] رسالة واتساب حقيقية وصلت وعولجت فردّ الوكيل.
+- [ ] رسالة واتساب حقيقية وصلت وعولجت فردّ العقل.
 - [ ] رقم واتساب مرتبط وظهر في `/compte`.
 - [ ] +35 مرة واحدة فقط.
 - [ ] خصم usage مرة واحدة، بدون تكرار.
@@ -121,7 +121,7 @@ rollback; -- بعد المراجعة استبدلها بـ commit
 
 | العرض | السبب المحتمل |
 | --- | --- |
-| الوكيل لا يرى الأدوات | MCP غير مضاف أو URL خاطئ أو الوكيل يحتاج إعادة تحميل |
+| OpenBot لا يرى الأدوات | MCP غير مضاف أو URL خاطئ أو الوكيل يحتاج إعادة تحميل |
 | `401 Unauthorized` | ترويسة Bearer خاطئة أو `SAHBI_MCP_SECRET` غير مطابق |
 | `account_identities indisponible` | الهجرة 0006 غير مطبقة |
 | لا تُضاف +35 | الهوية ليست whatsapp أو الرقم مربوط بحساب آخر |

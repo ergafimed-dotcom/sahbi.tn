@@ -13,8 +13,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "check:env": "node scripts/check-env.mts",
-    "test:e2e:openbot": "node scripts/e2e-openbot-bridge.mjs",
-    "check:openbot": "node scripts/check-openbot-api.mjs"
+    "test:e2e:bridge": "node scripts/e2e-bridge.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.0",

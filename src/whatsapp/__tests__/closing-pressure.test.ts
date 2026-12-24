@@ -10,7 +10,13 @@ describe("stripClosingPressure", () => {
     expect(stripClosingPressure("المجموع 120 د.\nتحب نعاونك في حاجة أخرى؟")).toBe(
       "المجموع 120 د.",
     );
+    expect(stripClosingPressure("باهي، التذكير مسجّل. تحب نزيدو حاجة؟")).toBe(
+      "باهي، التذكير مسجّل.",
+    );
     expect(stripClosingPressure("Salam! Kifech najem n3awnek lyom?")).toBe("Salam!");
+    expect(stripClosingPressure("bahi, l'rappel msa7el. Kifach n3awnek lyom?")).toBe(
+      "bahi, l'rappel msa7el.",
+    );
   });
 
   it("removes two stacked offers", () => {

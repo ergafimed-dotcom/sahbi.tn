@@ -68,6 +68,21 @@ describe("distillSignals", () => {
     ).toEqual([]);
   });
 
+  it("turns three negative reactions into the rephrase lesson", () => {
+    const lessons = distillSignals([
+      signal("1", "negative", "negative"),
+      signal("2", "negative", "negative"),
+      signal("3", "negative", "negative"),
+    ]);
+    expect(lessons).toHaveLength(1);
+    expect(lessons[0]).toMatchObject({
+      category: "tone",
+      signature: "apologize-and-rephrase",
+      evidence: 3,
+      confidence: 0.75,
+    });
+  });
+
   it("is deterministic: same signals, same ordered output", () => {
     const signals = [
       signal("1", "correction", "correction"),

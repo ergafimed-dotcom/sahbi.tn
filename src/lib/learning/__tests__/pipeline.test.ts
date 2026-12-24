@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type {
   CompassRecord,
+  ConversationTurn,
   DistilledLesson,
   LearningRunsDue,
   LearningSignalRow,
@@ -58,6 +59,8 @@ interface FakeState {
   compassWrites: WriteCompassInput[];
   compass: CompassRecord | null;
   failWrite: boolean;
+  /** When set, the fake store exposes readRecentMessages (enables critique). */
+  messages?: ConversationTurn[];
 }
 
 function fakeStore(seed: Partial<FakeState> = {}): { store: LearningStore; state: FakeState } {
@@ -119,6 +122,15 @@ function fakeStore(seed: Partial<FakeState> = {}): { store: LearningStore; state
     async runsDue() {
       return state.due;
     },
+    ...(state.messages
+      ? {
+          async readRecentMessages(sinceIso: string, limit: number) {
+            return state.messages!
+              .filter((turn) => turn.createdAt >= sinceIso)
+              .slice(-limit);
+          },
+        }
+      : {}),
   };
 
   return { store, state };
@@ -183,6 +195,72 @@ describe("runLearningTick", () => {
     });
     await runLearningTick({ store, enabled: true, now });
     expect(state.compassWrites.map((write) => write.kind)).toEqual(["daily", "weekly"]);
+  });
+
+  it("runs the daily self-critique and injects its lessons into the compass", async () => {
+    const { store, state } = fakeStore({
+      messages: [
+        { role: "user", text: "علاش الماء يغلي؟", createdAt: "2026-12-15T08:30:00.000Z" },
+        { role: "assistant", text: "سوف نجيبك على هذا السؤال.", createdAt: "2026-12-15T08:30:04.000Z" },
+      ],
+    });
+    const critic = async () => [
+      {
+        category: "dialect" as const,
+        lesson: "جاوب بالدارجة التونسية بلا فصحى.",
+        signature: "critique-darja-only",
+        confidence: 0.8,
+        evidence: 1,
+      },
+    ];
+
+    const result = await runLearningTick({ store, enabled: true, now, critic });
+
+    expect(result.daily).toMatchObject({ critiqueTurns: 2, critiqueLessons: 1 });
+    expect(state.upserts.map((item) => item.signature)).toEqual(["critique-darja-only"]);
+    expect(state.compassWrites[0]?.compass).toContain("جاوب بالدارجة التونسية");
+    expect(state.compassWrites[0]).toMatchObject({ kind: "daily", lessonsUsed: 1 });
+  });
+
+  it("keeps the deterministic pass working when the critique fails", async () => {
+    const { store, state } = fakeStore({
+      messages: [
+        { role: "user", text: "سؤال", createdAt: "2026-12-15T08:30:00.000Z" },
+        { role: "assistant", text: "جواب", createdAt: "2026-12-15T08:30:04.000Z" },
+      ],
+      signals: [
+        signal("s1", "correction", "correction"),
+        signal("s2", "correction", "correction"),
+        signal("s3", "correction", "correction"),
+      ],
+    });
+    const critic = async () => {
+      throw new Error("model unavailable");
+    };
+
+    const result = await runLearningTick({ store, enabled: true, now, critic });
+
+    expect(result.daily).toMatchObject({
+      signals: 3,
+      lessons: 1,
+      critiqueTurns: 2,
+      critiqueLessons: 0,
+      critiqueError: "model unavailable",
+    });
+    expect(state.processed.sort()).toEqual(["s1", "s2", "s3"]);
+    expect(state.compassWrites[0]?.compass).toContain("راجع الجواب");
+  });
+
+  it("forces the daily pass even when the cycle is not due", async () => {
+    const { store, state } = fakeStore({
+      due: { dailyDue: false, weeklyDue: false, lastDailyRunAt: null, lastWeeklyRunAt: null },
+    });
+
+    const result = await runLearningTick({ store, enabled: true, now, force: true, critic: null });
+
+    expect(result.skipped).toBeUndefined();
+    expect(result.daily).toMatchObject({ signals: 0, lessons: 0 });
+    expect(state.compassWrites).toHaveLength(1);
   });
 });
 

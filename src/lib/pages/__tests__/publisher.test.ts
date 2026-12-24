@@ -123,6 +123,26 @@ describe("publishPage", () => {
     expect((fetchImpl as unknown as { mock: { calls: unknown[] } }).mock.calls).toHaveLength(1);
   });
 
+  it("overwrites an existing page slug in place: an edit keeps the same URL", async () => {
+    const fetchImpl = okFetch();
+    const slug = "b".repeat(32);
+
+    const out = await publishPage({
+      html: "<!doctype html><html>v2</html>",
+      kind: "page",
+      slug,
+      baseUrl: "https://my.sahbi.tn/cloud",
+      secret: "s",
+      fetchImpl,
+      verify: false,
+    });
+
+    expect(out.url).toBe(`https://my.sahbi.tn/cloud/${slug}`);
+    const call = (fetchImpl as unknown as { mock: { calls: unknown[][] } }).mock.calls[0]!;
+    expect(String(call[0])).toBe("https://my.sahbi.tn/cloud/_publish");
+    expect((JSON.parse(String((call[1] as RequestInit).body)) as { slug: string }).slug).toBe(slug);
+  });
+
   it("reuses an explicit dashboard slug", async () => {
     const out = await publishPage({
       html: "<html></html>",

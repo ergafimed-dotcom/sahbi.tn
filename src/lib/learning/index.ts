@@ -12,6 +12,7 @@ export {
   LESSON_CATEGORIES,
   MIN_LESSON_EVIDENCE,
   type CompassRecord,
+  type ConversationTurn,
   type DistilledLesson,
   type LearningRunsDue,
   type LearningSignalDraft,
@@ -20,6 +21,19 @@ export {
   type LessonCategory,
   type StoredLesson,
 } from "./contracts";
+export {
+  buildCritiqueTranscript,
+  buildCritiqueUserMessage,
+  cleanLessonText,
+  CRITIQUE_MAX_LESSONS,
+  CRITIQUE_SYSTEM_PROMPT,
+  critiqueRecentConversations,
+  normalizeCritiqueSignature,
+  parseCritiqueResponse,
+  type CritiqueOptions,
+  type LearningCritic,
+  type LearningCritiqueInput,
+} from "./critique";
 export { confidenceFor, distillSignals, LESSON_RULES, ruleForSignal } from "./distill";
 export { learningEnabled, learningCompassTtlSeconds, learningMaxSignals } from "./enabled";
 export { detectTurnSignals, fingerprintOf, tokenSimilarity } from "./extract";
@@ -35,12 +49,14 @@ export {
   runDailyPass,
   runLearningTick,
   runWeeklyPass,
+  type DailyPassOptions,
   type DailyPassSummary,
   type LearningTickOptions,
   type LearningTickResult,
   type WeeklyPassSummary,
 } from "./pipeline";
 export {
+  asMessageUuid,
   createSupabaseLearningStore,
   type AddSignalMeta,
   type LearningStore,

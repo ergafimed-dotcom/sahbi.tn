@@ -14,6 +14,8 @@
 
 import type { GeminiFunctionDeclaration } from "@/lib/contracts/gemini";
 import { recordAction, ACTION_KINDS } from "@/lib/actions/ledger";
+import { extractComposioApproval } from "@/lib/composio/approval";
+import { requiresAppConfirmation, summarizeAppResult } from "@/lib/composio/result";
 import { TOOL_DEFINITIONS, callTool } from "@/mcp/tools";
 import { createSupabaseApprovalService } from "@/memory";
 
@@ -26,6 +28,8 @@ const BRAIN_TOOLS = [
   "sahbi_task_list",
   "sahbi_task_complete",
   "sahbi_task_snooze",
+  "sahbi_recurring_list",
+  "sahbi_recurring_cancel",
   "sahbi_app_connect",
   "sahbi_app_list_tools",
   "sahbi_app_execute",
@@ -34,12 +38,54 @@ const BRAIN_TOOLS = [
   "sahbi_app_status",
   "sahbi_page_publish",
   "sahbi_dashboard_link",
+  "sahbi_page_list",
+  "sahbi_page_delete",
 ] as const;
 
 type BrainToolName = (typeof BRAIN_TOOLS)[number];
 
 /** Actions that leave the machine or touch a third party: explicit yes first. */
 const CONFIRM_REQUIRED = new Set<BrainToolName>(["sahbi_app_execute"]);
+
+/**
+ * Read-only app tools (get/list/search/fetch) run immediately without an
+ * approval row and their payload is summarised for the model: the raw JSON
+ * never reaches WhatsApp. Writes still go through the confirmation gate.
+ */
+async function executeReadOnlyAppAction(input: {
+  phone: string;
+  action: { toolSlug: string; args: Record<string, unknown> };
+}): Promise<BrainToolOutcome> {
+  try {
+    const result = await callTool("sahbi_app_execute", {
+      phone: input.phone,
+      toolSlug: input.action.toolSlug,
+      arguments: input.action.args,
+      confirm: true,
+    });
+    const raw = result.content.map((part) => part.text).join("\n").trim();
+    let parsed: unknown = null;
+    try {
+      parsed = JSON.parse(raw) as unknown;
+    } catch {
+      // plain error text from the tool handler
+    }
+    if (parsed === null) {
+      const plain = raw.replace(/[{}]/g, " ").replace(/\s+/g, " ").trim().slice(0, 280);
+      return { text: plain || "ما رجعتش الأداة نتيجة.", isError: Boolean(result.isError) };
+    }
+    const summary = summarizeAppResult(input.action.toolSlug, parsed);
+    return {
+      text: summary.text,
+      isError: Boolean(result.isError) || !summary.ok,
+    };
+  } catch (error) {
+    return {
+      text: error instanceof Error ? error.message : String(error),
+      isError: true,
+    };
+  }
+}
 
 /**
  * Only real side effects belong in the ledger. Reads (context, task list,
@@ -51,8 +97,10 @@ const LOGGED_TOOLS = new Set<BrainToolName>([
   "sahbi_task_create",
   "sahbi_task_complete",
   "sahbi_task_snooze",
+  "sahbi_recurring_cancel",
   "sahbi_page_publish",
   "sahbi_dashboard_link",
+  "sahbi_page_delete",
   "sahbi_app_connect",
   "sahbi_app_execute",
 ]);
@@ -113,15 +161,23 @@ export interface BrainToolOutcome {
 function summarize(name: BrainToolName, args: Record<string, unknown>): string {
   switch (name) {
     case "sahbi_task_create":
-      return `أنشأت تذكير: ${String(args.title ?? "").slice(0, 120)}`;
+      return `${args.recurrence ? "أنشأت تذكير متكرر" : "أنشأت تذكير"}: ${String(args.title ?? "").slice(0, 120)}`;
     case "sahbi_task_complete":
       return `كمّلت مهمة: ${String(args.taskId ?? "").slice(0, 60)}`;
     case "sahbi_task_snooze":
       return `أجّلت مهمة إلى ${String(args.until ?? "").slice(0, 40)}`;
+    case "sahbi_recurring_cancel":
+      return args.all === true
+        ? "لغيت كل التذكيرات المتكررة"
+        : `لغيت تذكير متكرر: ${String(args.query ?? args.recurrenceId ?? "").slice(0, 80)}`;
     case "sahbi_page_publish":
       return `نشرت صفحة: ${String(args.title ?? "Sahbi page").slice(0, 80)}`;
     case "sahbi_dashboard_link":
       return "جدّدت رابط لوحتك الخاصة";
+    case "sahbi_page_delete":
+      return args.all === true
+        ? "حذفت كل صفحاتك المنشورة"
+        : `حذفت صفحة: ${String(args.slug ?? "").slice(0, 60)}`;
     case "sahbi_app_connect":
       return `ولّدت رابط ربط ${String(args.toolkit ?? "تطبيق")}`;
     case "sahbi_app_execute":
@@ -138,10 +194,16 @@ function summarize(name: BrainToolName, args: Record<string, unknown>): string {
 }
 
 function actionKind(name: BrainToolName): string {
-  if (name === "sahbi_task_create" || name === "sahbi_task_complete" || name === "sahbi_task_snooze") {
+  if (
+    name === "sahbi_task_create" ||
+    name === "sahbi_task_complete" ||
+    name === "sahbi_task_snooze" ||
+    name === "sahbi_recurring_cancel"
+  ) {
     return ACTION_KINDS.task;
   }
   if (name === "sahbi_page_publish") return ACTION_KINDS.page;
+  if (name === "sahbi_page_delete") return ACTION_KINDS.page;
   if (name === "sahbi_dashboard_link") return ACTION_KINDS.dashboard;
   if (name === "sahbi_app_connect") return ACTION_KINDS.appConnect;
   if (name === "sahbi_app_execute") return ACTION_KINDS.appExecute;
@@ -169,13 +231,40 @@ export async function executeBrainTool(input: {
   if (CONFIRM_REQUIRED.has(name)) {
     try {
       const approvals = createSupabaseApprovalService();
-      const summary = `بانتظار تأكيدك: ${String(input.args.toolSlug ?? name).slice(0, 100)}`;
+      let summary = `بانتظار تأكيدك: ${String(input.args.toolSlug ?? name).slice(0, 100)}`;
+      let actionPayload: Record<string, unknown> = {
+        tool: name,
+        arguments: input.args,
+        phone: input.phone,
+      };
+      if (name === "sahbi_app_execute") {
+        // Normalise once, here: the confirmation flow then always finds a
+        // concrete toolSlug + arguments, whatever wrapper the model used.
+        const action = extractComposioApproval(input.args);
+        if (!action) {
+          return {
+            text: "toolSlug est requis pour préparer l'action externe.",
+            isError: true,
+          };
+        }
+        // A pure read changes nothing at the provider: no approval needed.
+        if (!requiresAppConfirmation(action.toolSlug)) {
+          return executeReadOnlyAppAction({ phone: input.phone, action });
+        }
+        summary = `بانتظار تأكيدك: ${action.toolSlug.slice(0, 100)}`;
+        actionPayload = {
+          tool: name,
+          toolSlug: action.toolSlug,
+          arguments: action.args,
+          phone: input.phone,
+        };
+      }
       const approval = await approvals.request({
         user_id: input.userId,
         action_type: "external_api",
         preview_summary: summary,
         expires_at: new Date(Date.now() + APPROVAL_TTL_MS).toISOString(),
-        action_payload: { tool: name, arguments: input.args, phone: input.phone },
+        action_payload: actionPayload,
       });
       await recordAction({
         userId: input.userId,

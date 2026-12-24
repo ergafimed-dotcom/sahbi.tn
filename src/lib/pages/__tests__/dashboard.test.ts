@@ -42,6 +42,14 @@ describe("buildDashboardHtml", () => {
     expect(buildDashboardHtml(data)).toContain('class="logo">S</span>');
   });
 
+  it("sends the owner to the interactive dashboard for deletions, without any code", () => {
+    const html = buildDashboardHtml(data);
+    expect(html).toContain('href="https://sahbi.tn/compte"');
+    expect(html).toContain("لوحة التحكم التفاعلية");
+    // A static page never carries the session: deletions happen on the site.
+    expect(html).not.toMatch(/CONNECT:/);
+  });
+
   it("escapes every injected value", () => {
     const html = buildDashboardHtml({
       ...data,

@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   carriesPairingCode,
+  extractInviteCode,
   handleMetaVerification,
   handleMetaWebhook,
   ONBOARDING_MESSAGE,
@@ -87,6 +88,39 @@ function audioPayload(messageId: string, from = "21628287799", mediaId = "media-
   });
 }
 
+function imagePayload(
+  messageId: string,
+  caption?: string,
+  from = "21628287799",
+  mediaId = "img-media-1",
+): string {
+  return JSON.stringify({
+    entry: [
+      {
+        changes: [
+          {
+            value: {
+              messages: [
+                {
+                  id: messageId,
+                  from,
+                  type: "image",
+                  image: {
+                    id: mediaId,
+                    mime_type: "image/jpeg",
+                    ...(caption ? { caption } : {}),
+                  },
+                  timestamp: "1790000000",
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  });
+}
+
 /** Several inbound text messages in ONE Meta payload (a typed burst). */
 function multiPayload(items: Array<{ id: string; text: string }>): string {
   return JSON.stringify({
@@ -114,7 +148,12 @@ function createDeps(overrides: Partial<WebhookDeps> = {}) {
   const claimed = new Set<string>();
   const perPhone = new Map<string, number>();
   const finished: Array<{ id: string; status: string }> = [];
-  const agentCalls: Array<{ text: string; clientMessageId: string }> = [];
+  const brainCalls: Array<{
+    phone: string;
+    text: string;
+    quotedText: string | null;
+    messageId: string;
+  }> = [];
   const sent: Array<{ to: string; text: string }> = [];
   const reads: string[] = [];
   const typingCalls: string[] = [];
@@ -137,11 +176,9 @@ function createDeps(overrides: Partial<WebhookDeps> = {}) {
         return perPhone.get(phone) ?? 0;
       },
     },
-    agent: {
-      async sendToAgent(input) {
-        agentCalls.push(input);
-        return "3aslema men Sahbi";
-      },
+    brainReply: async (input) => {
+      brainCalls.push(input);
+      return "3aslema men Sahbi";
     },
     sender: {
       async send(message) {
@@ -162,7 +199,7 @@ function createDeps(overrides: Partial<WebhookDeps> = {}) {
     ...overrides,
   };
 
-  return { deps, claimed, finished, agentCalls, sent, voices, reads, typingCalls };
+  return { deps, claimed, finished, brainCalls, sent, voices, reads, typingCalls };
 }
 
 describe("Meta webhook core", () => {
@@ -174,30 +211,21 @@ describe("Meta webhook core", () => {
     expect(handleMetaVerification(bad, "verify").status).toBe(403);
   });
 
-  it("forwards an inbound text to the agent and sends its answer", async () => {
-    const { deps, agentCalls, sent, finished } = createDeps();
+  it("answers an inbound text through the brain and sends its answer", async () => {
+    const { deps, brainCalls, sent, finished } = createDeps();
     const response = await handleMetaWebhook(signedRequest(payload("wamid.1", "Ahla")), deps);
 
     expect(response.status).toBe(200);
-    expect(agentCalls).toHaveLength(1);
-    expect(agentCalls[0]?.text).toContain("+21628287799");
-    expect(agentCalls[0]?.text).toContain("wamid.1");
-    expect(agentCalls[0]?.text).toContain("Ahla");
+    expect(brainCalls).toEqual([
+      {
+        phone: "+21628287799",
+        text: "Ahla",
+        quotedText: null,
+        messageId: "wamid.1",
+      },
+    ]);
     expect(sent).toEqual([{ to: "+21628287799", text: "3aslema men Sahbi" }]);
     expect(finished).toEqual([{ id: "wa:wamid.1", status: "done" }]);
-  });
-
-  it("injects only this sender's recent context and forbids account-summary repetition", async () => {
-    const { deps, agentCalls } = createDeps({
-      userContext: async () => "user: salem\nassistant: Ahla bik !",
-    });
-
-    const response = await handleMetaWebhook(signedRequest(payload("wamid.5", "fash kenna nehkiw?")), deps);
-    expect(response.status).toBe(200);
-    expect(agentCalls[0]?.text).toContain("user: salem");
-    expect(agentCalls[0]?.text).toContain("assistant: Ahla bik !");
-    expect(agentCalls[0]?.text).toContain("Ne mentionne jamais le solde");
-    expect(agentCalls[0]?.text).toContain("fash kenna nehkiw?");
   });
 
   it("shows the typing indicator after marking the message read", async () => {
@@ -254,11 +282,9 @@ describe("Meta webhook core", () => {
         cleared += 1;
       },
     };
-    deps.agent = {
-      sendToAgent: async () => {
-        await wait;
-        return "ok";
-      },
+    deps.brainReply = async () => {
+      await wait;
+      return "ok";
     };
     let background: Promise<void> | null = null;
     deps.runInBackground = (work) => {
@@ -278,47 +304,8 @@ describe("Meta webhook core", () => {
     expect(cleared).toBe(1);
   });
 
-  it("reassures the user when the agent takes long, then delivers the answer", async () => {
-    const holder: { ack: (() => void) | null } = { ack: null };
-    let release: (value: string) => void = () => {};
-    const { deps, sent } = createDeps({
-      timers: {
-        setInterval: () => 1,
-        clearInterval: () => {},
-        setTimeout: (callback) => {
-          holder.ack = callback;
-          return 2;
-        },
-        clearTimeout: () => {},
-      },
-    });
-    deps.agent = {
-      sendToAgent: () =>
-        new Promise<string>((resolve) => {
-          release = resolve;
-        }),
-    };
-    let background: Promise<void> | null = null;
-    deps.runInBackground = (work) => {
-      background = work;
-    };
-
-    await handleMetaWebhook(signedRequest(payload("wamid.slow", "صمم لي بوستر")), deps);
-    // Let the background work reach the agent call (it awaits a few microtasks first).
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(holder.ack).not.toBeNull();
-    holder.ack?.();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    release("النتيجة");
-    await background;
-
-    expect(sent).toHaveLength(2);
-    expect(WORKING_ACK_PHRASES as readonly string[]).toContain(sent[0]?.text);
-    expect(sent[1]?.text).toBe("النتيجة");
-  });
-
   it("hands the work to runInBackground and answers Meta first", async () => {
-    const { deps, agentCalls } = createDeps();
+    const { deps, brainCalls } = createDeps();
     let background: Promise<void> | null = null;
     deps.runInBackground = (work) => {
       background = work;
@@ -329,63 +316,83 @@ describe("Meta webhook core", () => {
     expect(background).not.toBeNull();
 
     await background;
-    expect(agentCalls).toHaveLength(1);
+    expect(brainCalls).toHaveLength(1);
   });
 
   it("detects ref and invite codes", () => {
     expect(carriesPairingCode("ref IF654C")).toBe(true);
     expect(carriesPairingCode("invite: SAHBI-8F81D1")).toBe(true);
     expect(carriesPairingCode("SAHBI-8F81D1")).toBe(true);
+    expect(carriesPairingCode("invite: WA.ME-REF-ABCD1234")).toBe(true);
     expect(carriesPairingCode("bonjour, ça va ?")).toBe(false);
   });
 
+  it("extracts the father code and the conversion ref separately", () => {
+    // SAHBI-XXXXXX: father code (activation + invitation).
+    expect(extractInviteCode("SAHBI-E4DAF7")).toBe("SAHBI-E4DAF7");
+    expect(extractInviteCode("sahbi e4daf7")).toBe("SAHBI-E4DAF7");
+    expect(extractInviteCode("invite: SAHBI-d5b96d")).toBe("SAHBI-D5B96D");
+    expect(extractInviteCode("SAHBI-E4DAF7X")).toBeNull();
+    expect(extractInviteCode("XSAHBI-E4DAF7")).toBeNull();
+    expect(extractInviteCode("bonjour, ça va ?")).toBeNull();
+    // WA.ME-REF: conversion ref (6 chars) or legacy 8-char form, canonical.
+    expect(extractInviteCode("WA.ME-REF-ABCD12")).toBe("WA.ME-REF-ABCD12");
+    expect(extractInviteCode("WA.ME-REF-ABCD1234")).toBe("WA.ME-REF-ABCD1234");
+    expect(extractInviteCode("code: wa.me.ref.abcd1234")).toBe("WA.ME-REF-ABCD1234");
+    expect(
+      extractInviteCode("Salut Sahbi ! Je suis Omar Karray. Mon code d’invitation : WA.ME-REF-ABCD1234"),
+    ).toBe("WA.ME-REF-ABCD1234");
+    // Both in one message: the father code wins.
+    expect(extractInviteCode("SAHBI-E4DAF7 WA.ME-REF-ABCD1234")).toBe("SAHBI-E4DAF7");
+  });
+
   it("sends onboarding to an unlinked number without a code", async () => {
-    const { deps, agentCalls, sent, finished } = createDeps({
+    const { deps, brainCalls, sent, finished } = createDeps({
       identity: { isLinked: async () => false },
     });
     await handleMetaWebhook(signedRequest(payload("wamid.6", "Ahla")), deps);
 
-    expect(agentCalls).toHaveLength(0);
+    expect(brainCalls).toHaveLength(0);
     expect(sent).toEqual([{ to: "+21628287799", text: ONBOARDING_MESSAGE }]);
     expect(finished).toEqual([{ id: "wa:wamid.6", status: "done" }]);
   });
 
   it("sends the onboarding prompt at most twice per number", async () => {
-    const { deps, sent, agentCalls } = createDeps({
+    const { deps, sent, brainCalls } = createDeps({
       identity: { isLinked: async () => false },
     });
     for (const id of ["wamid.a", "wamid.b", "wamid.c"]) {
       await handleMetaWebhook(signedRequest(payload(id, "kifeh")), deps);
     }
     expect(sent).toHaveLength(2);
-    expect(agentCalls).toHaveLength(0);
+    expect(brainCalls).toHaveLength(0);
   });
 
-  it("forwards an unlinked number that brings a ref or invite", async () => {
+  it("answers an unlinked number that brings a ref or invite", async () => {
     const withRef = createDeps({ identity: { isLinked: async () => false } });
     await handleMetaWebhook(
       signedRequest(payload("wamid.7", "Ahla ya Sahbi ! ref ABC123")),
       withRef.deps,
     );
-    expect(withRef.agentCalls).toHaveLength(1);
+    expect(withRef.brainCalls).toHaveLength(1);
 
     const withInvite = createDeps({ identity: { isLinked: async () => false } });
     await handleMetaWebhook(
       signedRequest(payload("wamid.8", "invite: SAHBI-8F81D1")),
       withInvite.deps,
     );
-    expect(withInvite.agentCalls).toHaveLength(1);
+    expect(withInvite.brainCalls).toHaveLength(1);
   });
 
-  it("forwards a linked number with plain text", async () => {
-    const { deps, agentCalls } = createDeps({ identity: { isLinked: async () => true } });
+  it("answers a linked number with plain text", async () => {
+    const { deps, brainCalls } = createDeps({ identity: { isLinked: async () => true } });
     await handleMetaWebhook(signedRequest(payload("wamid.9", "Ahla")), deps);
-    expect(agentCalls).toHaveLength(1);
+    expect(brainCalls).toHaveLength(1);
   });
 
-  it("transcribes a voice note before forwarding it", async () => {
+  it("transcribes a voice note before handing it to the brain", async () => {
     const downloads: Array<{ mediaId: string; mimeType: string }> = [];
-    const { deps, agentCalls } = createDeps({
+    const { deps, brainCalls } = createDeps({
       identity: { isLinked: async () => true },
       media: {
         async download(input) {
@@ -401,13 +408,12 @@ describe("Meta webhook core", () => {
     await handleMetaWebhook(signedRequest(audioPayload("wamid.v1")), deps);
 
     expect(downloads).toEqual([{ mediaId: "media-1", mimeType: "audio/ogg" }]);
-    expect(agentCalls[0]?.text).toContain("[voice] salam 3aslema");
-    expect(agentCalls[0]?.text).toContain("transcription d'un message vocal");
+    expect(brainCalls[0]?.text).toBe("[تفريغ صوتي] salam 3aslema");
   });
 
   it("hands the voice transcript to the brain like typed text", async () => {
     const brainReply = vi.fn(async () => "✅ باهي، باش نفكرك");
-    const { deps, agentCalls, sent } = createDeps({
+    const { deps, brainCalls, sent } = createDeps({
       identity: { isLinked: async () => true },
       media: {
         async download() {
@@ -428,13 +434,13 @@ describe("Meta webhook core", () => {
       quotedText: null,
       messageId: "wamid.v4",
     });
-    expect(agentCalls).toHaveLength(0);
+    expect(brainCalls).toHaveLength(0);
     expect(sent).toEqual([{ to: "+21628287799", text: "✅ باهي، باش نفكرك" }]);
   });
 
   it("sends a generated image instead of a text reply", async () => {
     const images: Array<{ to: string; mimeType: string; caption: string }> = [];
-    const { deps, agentCalls, sent } = createDeps({
+    const { deps, brainCalls, sent } = createDeps({
       imageReply: async () => ({
         kind: "image",
         bytes: new Uint8Array([1]),
@@ -452,7 +458,7 @@ describe("Meta webhook core", () => {
       { to: "+21628287799", mimeType: "image/jpeg", caption: "هاك الصورة" },
     ]);
     expect(sent).toHaveLength(0);
-    expect(agentCalls).toHaveLength(0);
+    expect(brainCalls).toHaveLength(0);
   });
 
   it("answers an image request without a description as text", async () => {
@@ -465,31 +471,145 @@ describe("Meta webhook core", () => {
     expect(sent).toEqual([{ to: "+21628287799", text: "شنوة تحب نرسملك؟" }]);
   });
 
-  it("delivers the agent answer as an image when a direct URL is found", async () => {
-    const deliver = vi.fn(async () => true);
-    const { deps, sent } = createDeps({ deliverImageFromAnswer: deliver });
-
-    await handleMetaWebhook(signedRequest(payload("wamid.img3", "صمم لي بوستر")), deps);
-
-    expect(deliver).toHaveBeenCalledWith({
-      phone: "+21628287799",
-      answer: "3aslema men Sahbi",
-      since: expect.any(Number),
+  it("edits an image sent with a caption without calling vision analysis", async () => {
+    const images: Array<{ to: string; caption: string }> = [];
+    const recorded: Array<{ content: string; role: string }> = [];
+    const analyze = vi.fn(async () => "should not be called");
+    const imageReply = vi.fn(async () => ({
+      kind: "image" as const,
+      bytes: new Uint8Array([5]),
+      mimeType: "image/png",
+      caption: "هاك الصورة 😎 (−1 نقطة)",
+    }));
+    const { deps, sent, finished, brainCalls } = createDeps({
+      identity: { isLinked: async () => true },
+      media: {
+        async download() {
+          return { bytes: new Uint8Array([7, 8]), mimeType: "image/jpeg" };
+        },
+        async transcribe() {
+          return "";
+        },
+        analyze,
+      },
+      imageReply,
+      recordMessage: async (input) => {
+        recorded.push({ content: input.content, role: input.role });
+      },
     });
+    deps.sender.sendImage = async (input) => {
+      images.push({ to: input.to, caption: input.caption });
+    };
+
+    await handleMetaWebhook(
+      signedRequest(imagePayload("wamid.edit1", "حوّلها إلى رسمة مائية")),
+      deps,
+    );
+
+    expect(imageReply).toHaveBeenCalledWith({
+      phone: "+21628287799",
+      text: "حوّلها إلى رسمة مائية",
+      image: { bytes: expect.any(Uint8Array), mimeType: "image/jpeg" },
+    });
+    expect(analyze).not.toHaveBeenCalled();
+    expect(images).toEqual([{ to: "+21628287799", caption: "هاك الصورة 😎 (−1 نقطة)" }]);
     expect(sent).toHaveLength(0);
+    expect(brainCalls).toHaveLength(0);
+    expect(recorded).toContainEqual({
+      role: "user",
+      content: "[image] حوّلها إلى رسمة مائية",
+    });
+    expect(finished).toEqual([{ id: "wa:wamid.edit1", status: "done" }]);
   });
 
-  it("falls back to the text answer when image delivery fails", async () => {
-    const deliver = vi.fn(async () => false);
-    const { deps, sent } = createDeps({ deliverImageFromAnswer: deliver });
+  it("reads an image as a message when the caption is not an edit request", async () => {
+    const analyze = vi.fn(async (input: { caption?: string }) => `تحليل الصورة (${input.caption})`);
+    const imageReply = vi.fn(async () => null);
+    const brainReply = vi.fn(async () => "جاوبت على الصورة");
+    const { deps, sent } = createDeps({
+      identity: { isLinked: async () => true },
+      media: {
+        async download() {
+          return { bytes: new Uint8Array([1]), mimeType: "image/jpeg" };
+        },
+        async transcribe() {
+          return "";
+        },
+        analyze,
+      },
+      imageReply,
+      brainReply,
+    });
 
-    await handleMetaWebhook(signedRequest(payload("wamid.img4", "صمم لي بوستر")), deps);
+    await handleMetaWebhook(
+      signedRequest(imagePayload("wamid.imgmsg1", "شنوة هاذي؟")),
+      deps,
+    );
 
-    expect(sent).toEqual([{ to: "+21628287799", text: "3aslema men Sahbi" }]);
+    expect(imageReply).toHaveBeenNthCalledWith(1, {
+      phone: "+21628287799",
+      text: "شنوة هاذي؟",
+      image: { bytes: expect.any(Uint8Array), mimeType: "image/jpeg" },
+    });
+    expect(analyze).toHaveBeenCalledWith(
+      expect.objectContaining({ caption: "شنوة هاذي؟", mimeType: "image/jpeg" }),
+    );
+    expect(brainReply).toHaveBeenCalledWith({
+      phone: "+21628287799",
+      text: "[file] تحليل الصورة (شنوة هاذي؟)",
+      quotedText: null,
+      messageId: "wamid.imgmsg1",
+    });
+    expect(sent).toEqual([{ to: "+21628287799", text: "جاوبت على الصورة" }]);
+  });
+
+  it("reassures the user when image generation takes long, then sends the image", async () => {
+    const holder: { ack: (() => void) | null } = { ack: null };
+    let release: (reply: Awaited<ReturnType<NonNullable<WebhookDeps["imageReply"]>>>) => void =
+      () => {};
+    const images: string[] = [];
+    const { deps, sent } = createDeps({
+      timers: {
+        setInterval: () => 1,
+        clearInterval: () => {},
+        setTimeout: (callback) => {
+          holder.ack = callback;
+          return 2;
+        },
+        clearTimeout: () => {},
+      },
+      imageReply: () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    });
+    deps.sender.sendImage = async (input) => {
+      images.push(input.caption);
+    };
+
+    const pending = handleMetaWebhook(
+      signedRequest(payload("wamid.slowimg", "اصنع لي صورة قطة")),
+      deps,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(holder.ack).not.toBeNull();
+    holder.ack?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    release({
+      kind: "image",
+      bytes: new Uint8Array([1]),
+      mimeType: "image/jpeg",
+      caption: "هاك الصورة 😎 (−1 نقطة)",
+    });
+    await pending;
+
+    expect(sent).toHaveLength(1);
+    expect(WORKING_ACK_PHRASES as readonly string[]).toContain(sent[0]?.text);
+    expect(images).toEqual(["هاك الصورة 😎 (−1 نقطة)"]);
   });
 
   it("apologizes when transcription fails", async () => {
-    const { deps, agentCalls, sent, finished } = createDeps({
+    const { deps, brainCalls, sent, finished } = createDeps({
       identity: { isLinked: async () => true },
       media: {
         async download() {
@@ -503,7 +623,7 @@ describe("Meta webhook core", () => {
 
     await handleMetaWebhook(signedRequest(audioPayload("wamid.v2")), deps);
 
-    expect(agentCalls).toHaveLength(0);
+    expect(brainCalls).toHaveLength(0);
     expect(sent[0]?.text).toContain("الفويس");
     expect(finished).toEqual([{ id: "wa:wamid.v2", status: "failed" }]);
   });
@@ -531,24 +651,24 @@ describe("Meta webhook core", () => {
   });
 
   it("keeps the sender's own country code", async () => {
-    const { deps, agentCalls } = createDeps();
+    const { deps, brainCalls } = createDeps();
     await handleMetaWebhook(signedRequest(payload("wamid.us", "Hello", "16315551181")), deps);
-    expect(agentCalls[0]?.text).toContain("+16315551181");
-    expect(agentCalls[0]?.text).not.toContain("+21616315551181");
+    expect(brainCalls[0]?.phone).toBe("+16315551181");
+    expect(brainCalls[0]?.phone).not.toContain("+21616315551181");
   });
 
   it("does not process the same message twice", async () => {
-    const { deps, agentCalls } = createDeps();
+    const { deps, brainCalls } = createDeps();
     const body = payload("wamid.1", "Ahla");
 
     await handleMetaWebhook(signedRequest(body), deps);
     await handleMetaWebhook(signedRequest(body), deps);
 
-    expect(agentCalls).toHaveLength(1);
+    expect(brainCalls).toHaveLength(1);
   });
 
   it("rejects a bad signature before claiming the message", async () => {
-    const { deps, agentCalls, claimed } = createDeps();
+    const { deps, brainCalls, claimed } = createDeps();
     const request = new Request("http://x/api/whatsapp/webhook", {
       method: "POST",
       headers: { "x-hub-signature-256": "sha256=deadbeef" },
@@ -558,25 +678,27 @@ describe("Meta webhook core", () => {
     const response = await handleMetaWebhook(request, deps);
     expect(response.status).toBe(401);
     expect(claimed.size).toBe(0);
-    expect(agentCalls).toHaveLength(0);
+    expect(brainCalls).toHaveLength(0);
   });
 
-  it("marks a failed agent call and still answers Meta 200", async () => {
+  it("marks a failed brain call and still answers Meta 200", async () => {
     const { deps, finished, sent } = createDeps({
-      agent: { sendToAgent: vi.fn(async () => { throw new Error("agent down"); }) },
+      brainReply: async () => {
+        throw new Error("brain down");
+      },
     });
 
     const response = await handleMetaWebhook(signedRequest(payload("wamid.2", "Ahla")), deps);
     expect(response.status).toBe(200);
     expect(finished).toEqual([{ id: "wa:wamid.2", status: "failed" }]);
     expect(sent).toHaveLength(1);
-    expect(sent[0]?.text).toContain("Semahni Sahbi, ma najamch njawb taw");
+    expect(sent[0]?.text).toContain("Samahni");
   });
 
-  it("includes the quoted text before forwarding", async () => {
+  it("passes the quoted text to the brain", async () => {
     const quotedText = vi.fn(async () => "Samahni, Sahbi ma yejawbech tawwa chweya.");
     const recordMessage = vi.fn(async () => {});
-    const { deps, agentCalls } = createDeps({ quotedText, recordMessage });
+    const { deps, brainCalls } = createDeps({ quotedText, recordMessage });
 
     const quotedPayload = JSON.stringify({
       entry: [
@@ -603,29 +725,19 @@ describe("Meta webhook core", () => {
     const response = await handleMetaWebhook(signedRequest(quotedPayload), deps);
     expect(response.status).toBe(200);
     expect(quotedText).toHaveBeenCalledWith("wamid.orig");
-    expect(agentCalls[0]?.text).toContain("Samahni, Sahbi ma yejawbech tawwa chweya.");
-    expect(agentCalls[0]?.text).toContain("هذا شنو");
-    expect(recordMessage).toHaveBeenCalled();
-  });
-
-  it("answers honestly when the brain fails instead of switching to the agent", async () => {
-    const brainReply = vi.fn(async () => {
-      throw new Error("model down");
-    });
-    const { deps, agentCalls, sent, finished } = createDeps({ brainReply });
-
-    const response = await handleMetaWebhook(signedRequest(payload("wamid.4", "Ahla")), deps);
-    expect(response.status).toBe(200);
-    expect(agentCalls).toHaveLength(0);
-    expect(sent).toHaveLength(1);
-    expect(sent[0]?.text).toContain("Samahni");
-    expect(finished).toEqual([{ id: "wa:wamid.4", status: "failed" }]);
+    expect(brainCalls[0]?.text).toBe("هذا شنو");
+    expect(brainCalls[0]?.quotedText).toBe("Samahni, Sahbi ma yejawbech tawwa chweya.");
+    expect(recordMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.stringContaining("Samahni, Sahbi ma yejawbech tawwa chweya."),
+      }),
+    );
   });
 
   it("merges a message burst: the older turn is skipped when a newer one exists", async () => {
     const brainReply = vi.fn(async () => "ما لازمش يخدم");
     const newerInbound = vi.fn(async () => true);
-    const { deps, sent, finished, agentCalls } = createDeps({
+    const { deps, sent, finished } = createDeps({
       brainReply,
       newerInbound,
       timers: {
@@ -646,7 +758,6 @@ describe("Meta webhook core", () => {
       messageId: "wamid.burst.1",
     });
     expect(brainReply).not.toHaveBeenCalled();
-    expect(agentCalls).toHaveLength(0);
     expect(sent).toHaveLength(0);
     expect(finished).toEqual([{ id: "wa:wamid.burst.1", status: "done" }]);
   });
@@ -802,9 +913,9 @@ describe("Meta webhook core", () => {
     expect(react).not.toHaveBeenCalled();
   });
 
-  it("replies through the brain without calling the shared agent", async () => {
+  it("replies through the brain", async () => {
     const brainReply = vi.fn(async () => "Ahla bik !");
-    const { deps, agentCalls, sent, finished } = createDeps({ brainReply });
+    const { deps, sent, finished } = createDeps({ brainReply });
     const response = await handleMetaWebhook(signedRequest(payload("wamid.5", "salem")), deps);
     expect(response.status).toBe(200);
     expect(brainReply).toHaveBeenCalledWith({
@@ -813,42 +924,31 @@ describe("Meta webhook core", () => {
       quotedText: null,
       messageId: "wamid.5",
     });
-    expect(agentCalls).toHaveLength(0);
     expect(sent).toEqual([{ to: "+21628287799", text: "Ahla bik !" }]);
     expect(finished).toEqual([{ id: "wa:wamid.5", status: "done" }]);
   });
 
-  it("falls back to the agent when the brain returns nothing", async () => {
+  it("finishes quietly when the brain returns nothing", async () => {
     const brainReply = vi.fn(async () => null);
-    const { deps, agentCalls } = createDeps({ brainReply });
+    const { deps, sent, finished } = createDeps({ brainReply });
 
     await handleMetaWebhook(signedRequest(payload("wamid.6", "salem")), deps);
-    expect(agentCalls).toHaveLength(1);
+    expect(sent).toHaveLength(0);
+    expect(finished).toEqual([{ id: "wa:wamid.6", status: "done" }]);
   });
 
-  it("works without a legacy OpenBot agent when the brain answers", async () => {
-    const brainReply = vi.fn(async () => "جواب من العقل");
-    const { deps, sent } = createDeps({ brainReply });
-    deps.agent = undefined;
+  it("finishes quietly when no brain is wired", async () => {
+    const { deps, sent, finished } = createDeps({ brainReply: undefined });
 
-    await handleMetaWebhook(signedRequest(payload("wamid.noagent", "salem")), deps);
-
-    expect(sent).toEqual([{ to: "+21628287799", text: "جواب من العقل" }]);
-  });
-
-  it("finishes quietly when neither the brain nor the legacy agent is available", async () => {
-    const { deps, sent, finished } = createDeps();
-    deps.agent = undefined;
-
-    await handleMetaWebhook(signedRequest(payload("wamid.noagent2", "salem")), deps);
+    await handleMetaWebhook(signedRequest(payload("wamid.nobrain", "salem")), deps);
 
     expect(sent).toHaveLength(0);
-    expect(finished).toEqual([{ id: "wa:wamid.noagent2", status: "done" }]);
+    expect(finished).toEqual([{ id: "wa:wamid.nobrain", status: "done" }]);
   });
 
-  it("answers invite-shaped messages deterministically without the agent", async () => {
+  it("answers invite-shaped messages deterministically without the brain", async () => {
     const resolve = vi.fn(async () => "✅ Accepté !");
-    const { deps, agentCalls, sent, finished } = createDeps({
+    const { deps, brainCalls, sent, finished } = createDeps({
       invites: { resolve },
     });
 
@@ -858,9 +958,44 @@ describe("Meta webhook core", () => {
     );
     expect(response.status).toBe(200);
     expect(resolve).toHaveBeenCalledWith({ phone: "+21628287799", code: "SAHBI-D5B96D" });
-    expect(agentCalls).toHaveLength(0);
+    expect(brainCalls).toHaveLength(0);
     expect(sent).toEqual([{ to: "+21628287799", text: "✅ Accepté !" }]);
     expect(finished).toEqual([{ id: "wa:wamid.3", status: "done" }]);
+  });
+
+  it("resolves the pre-filled /inviter and /compte messages deterministically", async () => {
+    const resolve = vi.fn(async () => "OK");
+    const { deps, brainCalls, sent } = createDeps({ invites: { resolve } });
+
+    for (const [id, text] of [
+      [
+        "wamid.fr",
+        "Salut Sahbi ! Je suis Omar Karray. Mon code d’invitation : SAHBI-E4DAF7",
+      ],
+      [
+        "wamid.ar",
+        "أهلا Sahbi! أنا Omar Karray. كود الدعوة متاعي: SAHBI-E4DAF7",
+      ],
+      ["wamid.cpt", "Ahla ya Sahbi ! invite: SAHBI-CA809E"],
+    ] as const) {
+      await handleMetaWebhook(signedRequest(payload(id, text)), deps);
+    }
+
+    expect(resolve).toHaveBeenCalledTimes(3);
+    expect(resolve).toHaveBeenNthCalledWith(1, {
+      phone: "+21628287799",
+      code: "SAHBI-E4DAF7",
+    });
+    expect(resolve).toHaveBeenNthCalledWith(2, {
+      phone: "+21628287799",
+      code: "SAHBI-E4DAF7",
+    });
+    expect(resolve).toHaveBeenNthCalledWith(3, {
+      phone: "+21628287799",
+      code: "SAHBI-CA809E",
+    });
+    expect(brainCalls).toHaveLength(0);
+    expect(sent).toHaveLength(3);
   });
 
   it("returns 400 on malformed JSON with a valid signature", async () => {

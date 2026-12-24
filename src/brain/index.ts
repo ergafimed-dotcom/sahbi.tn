@@ -18,6 +18,11 @@ import type {
   GeminiTurn,
 } from "@/lib/contracts/gemini";
 import { buildContents, generateContentTurn } from "@/lib/gemini/client";
+import {
+  hasLeakedToolTrace,
+  stripLeakedToolTraces,
+  TOOL_TRACE_FALLBACK,
+} from "@/lib/text/tool-trace";
 
 import type { BrainToolOutcome } from "./tools";
 
@@ -116,6 +121,35 @@ export async function runBrainTurn(input: BrainTurnInput): Promise<BrainTurnResu
     addUsage(turn);
 
     if (turn.functionCalls.length === 0) {
+      // Some model glitches spell a tool call as plain text instead of using
+      // the native functionCall parts. Never relay that internal syntax:
+      // ask the model once more to answer properly, then fall back safely.
+      if (hasLeakedToolTrace(turn.text)) {
+        if (round + 1 < maxRounds) {
+          contents.push({ role: "model", parts: [{ text: turn.text.trim() }] });
+          contents.push({
+            role: "user",
+            parts: [
+              {
+                text:
+                  "Erreur interne : tu as écrit un appel d'outil en texte (syntaxe declaration/default_api) au lieu d'appeler l'outil. N'affiche jamais cette syntaxe technique à l'utilisateur. Utilise l'appel d'outil natif si nécessaire, sinon réponds normalement en darja tunisienne à la demande réelle de l'utilisateur.",
+              },
+            ],
+          });
+          continue;
+        }
+        const cleaned = stripLeakedToolTraces(turn.text);
+        return {
+          text: cleaned.length > 0 ? cleaned : TOOL_TRACE_FALLBACK,
+          model: input.model,
+          toolCalls,
+          toolErrors,
+          approvals,
+          rounds: round + 1,
+          latencyMs: Date.now() - startedAt,
+          usage: sawUsage ? usage : undefined,
+        };
+      }
       return {
         text: turn.text.trim(),
         model: input.model,
@@ -170,8 +204,9 @@ export async function runBrainTurn(input: BrainTurnInput): Promise<BrainTurnResu
   });
   addUsage(finalTurn);
 
+  const finalText = stripLeakedToolTraces(finalTurn.text);
   return {
-    text: finalTurn.text.trim(),
+    text: finalText.length > 0 ? finalText : TOOL_TRACE_FALLBACK,
     model: input.model,
     toolCalls,
     toolErrors,

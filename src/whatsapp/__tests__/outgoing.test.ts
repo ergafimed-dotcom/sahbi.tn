@@ -138,6 +138,33 @@ describe("createOutgoingTextSender", () => {
     expect(onSent).toHaveBeenCalledWith({ ids: ["wamid.out.1"], text: "أهلا" });
   });
 
+  it("strips a leaked tool-call trace before sending anything", async () => {
+    const { send, batches, warnings } = setup();
+
+    const result = await send({
+      to: "+2162",
+      text: "declaration:default_api:sahbi_app_list_tools(toolkit:canva)",
+    });
+
+    expect(result.text).not.toContain("declaration");
+    expect(result.text).not.toContain("sahbi_app_list_tools");
+    expect(batches[0]?.text).toBe(result.text);
+    expect(batches[0]?.text.length).toBeGreaterThan(0);
+    expect(warnings.some((w) => w.event === "whatsapp.tool_trace_stripped")).toBe(true);
+  });
+
+  it("keeps the real answer and removes only the leaked trace", async () => {
+    const { send, batches } = setup();
+
+    await send({
+      to: "+2162",
+      text: "باهي، توة نتحقق:\ndeclaration:default_api:sahbi_app_list_tools(toolkit:canva)\nنكمّل معاك.",
+    });
+
+    expect(batches[0]?.text).toBe("باهي، توة نتحقق:\n\nنكمّل معاك.");
+    expect(batches[0]?.text).not.toContain("default_api");
+  });
+
   it("does not publish a short text even when a publisher is wired", async () => {
     const publishPage = vi.fn(async () => "https://my.sahbi.tn/cloud/s/aaaaaaaaaaaaaaaa");
     const { send } = setup({ publishPage });

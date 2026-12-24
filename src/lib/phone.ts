@@ -57,6 +57,20 @@ export function maskPhone(phone: string): string {
   return `${phone.trim().startsWith("+") ? "+" : ""}${digits.slice(0, 3)}****${digits.slice(-2)}`;
 }
 
+/**
+ * Tolerant identity match: exact digits, or the national part when one side
+ * omits the country code (identities were stored in several formats).
+ */
+export function phoneMatches(stored: string, typed: string): boolean {
+  const a = stored.replace(/\D/g, "");
+  const b = typed.replace(/\D/g, "");
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (b.length >= 8 && a.endsWith(b)) return true;
+  if (a.length >= 8 && b.endsWith(a)) return true;
+  return false;
+}
+
 /** Builds a wa.me deep link; `e164` may include "+" and separators. */
 export function toWaMeLink(e164: string, message?: string): string {
   const digits = e164.replace(/\D/g, "");

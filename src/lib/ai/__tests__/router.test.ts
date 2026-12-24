@@ -78,6 +78,16 @@ describe("targetsFromPool", () => {
     ]);
   });
 
+  it("sends the official site chat straight to Gemini", () => {
+    // OpenRouter's free matrix timed out in production and consumed the whole
+    // budget before Gemini; the site window now answers with Gemini directly.
+    const targets = targetsFromPool(pool, "site_chat", baseUrl);
+    expect(targets.length).toBeGreaterThan(0);
+    expect(targets.every((target) => target.provider === "gemini")).toBe(true);
+    expect(targets.some((target) => target.provider === "openrouter")).toBe(false);
+    expect(targets.some((target) => target.provider === "groq")).toBe(false);
+  });
+
   it("skips OpenRouter entirely when it is not configured", () => {
     const withoutOpenRouter: KeyPool = {
       gemini: pool.gemini,

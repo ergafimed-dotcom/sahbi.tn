@@ -15,6 +15,7 @@ import {
   LEARNING_SIGNAL_TYPES,
   LESSON_CATEGORIES,
   type CompassRecord,
+  type ConversationTurn,
   type DistilledLesson,
   type LearningRunsDue,
   type LearningSignalDraft,
@@ -46,6 +47,25 @@ export interface LearningStore {
   readCompass(): Promise<CompassRecord | null>;
   writeCompass(input: WriteCompassInput): Promise<number>;
   runsDue(): Promise<LearningRunsDue>;
+  /**
+   * Recent conversation turns (oldest first) for the daily self-critique.
+   * Optional so lightweight test doubles and pre-migration stores keep working.
+   */
+  readRecentMessages?(sinceIso: string, limit: number): Promise<ConversationTurn[]>;
+}
+
+/** Postgres `uuid` text shape; WhatsApp wamids must never reach the RPC. */
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function asMessageUuid(value: string | undefined): string | null {
+  return value && UUID_PATTERN.test(value.trim()) ? value.trim() : null;
+}
+
+interface MessageRow {
+  role: string;
+  content: string;
+  created_at: string;
 }
 
 const SIGNAL_SELECT = "id, user_id, signal_type, payload, created_at, processed_at";
@@ -155,6 +175,9 @@ export function createSupabaseLearningStore(client?: SupabaseClient): LearningSt
 
   return {
     async addSignal(userId, draft, meta = {}) {
+      // The webhook passes the WhatsApp wamid (`wamid.HBgM...`), which is not
+      // a uuid: sending it to the RPC aborted every insert with 22P02 and the
+      // whole learning loop stayed empty. Keep the link only for real uuids.
       const { error } = await admin().rpc("learning_signal_add", {
         p_user_id: userId,
         p_signal_type: draft.type,
@@ -162,7 +185,7 @@ export function createSupabaseLearningStore(client?: SupabaseClient): LearningSt
         p_source: meta.source ?? "whatsapp",
         p_excerpt: draft.excerpt ?? null,
         p_payload: draft.payload,
-        p_message_id: meta.messageId ?? null,
+        p_message_id: asMessageUuid(meta.messageId),
       });
       if (error) throw new Error(error.message);
     },
@@ -239,6 +262,24 @@ export function createSupabaseLearningStore(client?: SupabaseClient): LearningSt
       const { data, error } = await admin().rpc("learning_runs_due");
       if (error) throw new Error(error.message);
       return mapDue(data);
+    },
+
+    async readRecentMessages(sinceIso, limit) {
+      const { data, error } = await admin()
+        .from("messages")
+        .select("role, content, created_at")
+        .gte("created_at", sinceIso)
+        .order("created_at", { ascending: false })
+        .limit(Math.max(1, limit));
+      if (error) throw new Error(error.message);
+      const rows = ((data ?? []) as unknown as MessageRow[])
+        .filter((row) => row.role === "user" || row.role === "assistant")
+        .reverse();
+      return rows.map((row) => ({
+        role: row.role === "assistant" ? ("assistant" as const) : ("user" as const),
+        text: typeof row.content === "string" ? row.content : "",
+        createdAt: row.created_at,
+      }));
     },
   };
 }

@@ -17,12 +17,18 @@ import { createHash } from "node:crypto";
 import type { LearningSignalDraft, LearningSignalType } from "./contracts";
 
 const CORRECTION_PATTERN =
-  /(موش\s+هكا|موش\s+هاكا|ماشي\s+هكا|موش\s+صحيح|ما\s+فهمتنيش|قصدت|غلطت|لا\s+لا\b|ماشي\s+صحيح|ce\s+n'est\s+pas\s+ça|pas\s+comme\s+ça)/iu;
+  /(موش\s+هكا|موش\s+هاكا|ماشي\s+هكا|موش\s+صحيح|ماشي\s+صحيح|ما\s+فهمتنيش|ما\s+فهمتش|قصدت|غلطت|غلطتني|لا\s+لا\b|ce\s+n'est\s+pas\s+ça|pas\s+comme\s+ça|c'est\s+faux|tu\s+t'es\s+trompé|mouch\s+haka|mouch\s+hakka|ma\s+fhemtnich)/iu;
 
-const SHORT_STYLE_PATTERN = /(قصّر|قصرلي|خليها\s+قصيرة|مختصر|بلا\s+شرح|بلا\s+تفاصيل|sois\s+bref|plus\s+court)/iu;
-const NO_EMOJI_PATTERN = /(بلا\s+ايموجي|بلا\s+إيموجي|sans\s+emoji|no\s+emoji)/iu;
-const ARABIC_STYLE_PATTERN = /(بالعربي|بالعربية|بالحرف\s+العربي|اكتب\s+بالعربي|en\s+arabe)/iu;
-const POSITIVE_PATTERN = /(يعطيك\s+الصحة|عاشت\s+[اإ]يدك|برافو|مريقل|باهي\s+برشا|أحسنت|احسنت|merci\s+beaucoup|bravo)/iu;
+const SHORT_STYLE_PATTERN =
+  /(قصّر|قصرلي|قصّرلي|خليها\s+قصيرة|خليها\s+قصير|مختصر|اختصر|بلا\s+شرح|بلا\s+تفاصيل|sois\s+bref|plus\s+court)/iu;
+const NO_EMOJI_PATTERN =
+  /(بلا\s+ايموجي|بلا\s+إيموجي|بلا\s+ايموجيات|sans\s+emoji|no\s+emoji)/iu;
+const ARABIC_STYLE_PATTERN =
+  /(بالعربي|بالعربية|بالحرف\s+العربي|اكتب\s+بالعربي|en\s+arabe|écris\s+en\s+arabe|ecris\s+en\s+arabe)/iu;
+const POSITIVE_PATTERN =
+  /(يعطيك\s+الصحة|عاشت\s+[اإ]يدك|برافو|مريقل|باهي\s+برشا|أحسنت|احسنت|merci|bravo|parfait|super|nickel|niquel|\btop\b|صحيت|شكرا|يعيشك|تسلم|هايل|خير\s+من\s+قبل|تحسنت|3aychek|ya3tik\s+essa7a)/iu;
+const NEGATIVE_PATTERN =
+  /(موش\s+باهي|ماشي\s+باهي|ما\s+عجبنيش|ما\s+عجبني|موش\s+مفيد|تعبتني|ضعيف|موش\s+واضح|ماشي\s+واضح|طويل\s+برشا|c'est\s+nul|pas\s+bien|mauvais|pas\s+clair|trop\s+long|illisible|ça\s+ne\s+va\s+pas|mouch\s+bahi|ma\s+3ajbni)/iu;
 
 /** Lowercase, strip Arabic diacritics/tatweel and punctuation. */
 export function normalizeForFingerprint(text: string): string {
@@ -148,6 +154,10 @@ export function detectTurnSignals(input: TurnSignalInput): LearningSignalDraft[]
 
   if (POSITIVE_PATTERN.test(text)) {
     push("positive", "positive", { lesson_key: null }, `positive:${normalizeForFingerprint(text)}`);
+  }
+
+  if (NEGATIVE_PATTERN.test(text)) {
+    push("negative", "negative", { lesson_key: "negative" }, "negative");
   }
 
   return drafts;

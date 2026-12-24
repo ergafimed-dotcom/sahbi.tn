@@ -24,7 +24,7 @@ export async function GET(request: Request): Promise<Response> {
   }
 
   const code = (new URL(request.url).searchParams.get("code") ?? "").trim().toUpperCase();
-  if (!/^[A-Z0-9][A-Z0-9-]{3,39}$/.test(code)) {
+  if (!/^[A-Z0-9][A-Z0-9.-]{3,39}$/.test(code)) {
     return Response.json({ error: "code requis (SAHBI-XXXXXX)." }, { status: 400 });
   }
 

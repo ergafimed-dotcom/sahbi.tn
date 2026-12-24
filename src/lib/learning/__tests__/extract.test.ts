@@ -103,6 +103,20 @@ describe("detectTurnSignals", () => {
     expect(correction.excerpt).not.toContain("12345678");
     expect(correction.excerpt).not.toContain("a@b.com");
   });
+
+  it("captures negative feedback with an aggregatable lesson key", () => {
+    const drafts = detectTurnSignals({ text: "ما عجبنيش الجواب، موش واضح." });
+    const negative = drafts.find((draft) => draft.type === "negative");
+    expect(negative?.payload).toMatchObject({ lesson_key: "negative" });
+    expect(negative?.fingerprint).toBe(fingerprintOf(["negative", "negative"]));
+  });
+
+  it("captures broader positive forms without creating a lesson key", () => {
+    for (const text of ["عاشت إيدك يا صاحبي", "3aychek", "parfait, merci"]) {
+      const drafts = detectTurnSignals({ text });
+      expect(drafts.map((draft) => draft.type)).toContain("positive");
+    }
+  });
 });
 
 /** Type-level check that the helper stays aligned with the stored row. */

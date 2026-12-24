@@ -37,6 +37,8 @@ describe("Sahbi MCP server", () => {
       "sahbi_memory_save",
       "sahbi_memory_search",
       "sahbi_task_create",
+      "sahbi_recurring_list",
+      "sahbi_recurring_cancel",
       "sahbi_task_list",
       "sahbi_task_complete",
       "sahbi_task_snooze",
@@ -48,7 +50,8 @@ describe("Sahbi MCP server", () => {
       "sahbi_app_status",
       "sahbi_page_publish",
       "sahbi_dashboard_link",
-      "sahbi_read_image",
+      "sahbi_page_list",
+      "sahbi_page_delete",
     ]);
   });
 

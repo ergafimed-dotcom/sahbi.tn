@@ -4,6 +4,7 @@ import { Buffer } from "node:buffer";
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 import { splitMessage } from "./text-split";
+import { stripEmDashes } from "@/lib/text/style";
 
 export const META_TEXT_LIMIT = 4096;
 
@@ -223,7 +224,7 @@ export async function sendMetaText(
   const sleep =
     config.sleep ??
     ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  const chunks = splitMessage(input.text, META_TEXT_LIMIT);
+  const chunks = splitMessage(stripEmDashes(input.text), META_TEXT_LIMIT);
   const ids: string[] = [];
   for (let index = 0; index < chunks.length; index += 1) {
     const chunk = chunks[index]!;
@@ -252,6 +253,41 @@ export async function sendMetaText(
     if (typeof id === "string" && id !== "") ids.push(id);
   }
   return ids;
+}
+
+/**
+ * Sends an approved WhatsApp template message. Used for reminders that fall
+ * outside Meta's 24-hour customer service window (error 131047 on free text).
+ */
+export async function sendMetaTemplate(
+  input: {
+    to: string;
+    name: string;
+    language: string;
+    bodyParams?: string[];
+  },
+  config: MetaSendConfig,
+): Promise<void> {
+  const parameters = (input.bodyParams ?? []).slice(0, 5).map((text) => ({
+    type: "text",
+    text: text.slice(0, 1024),
+  }));
+  const components =
+    parameters.length > 0 ? [{ type: "body", parameters }] : undefined;
+  await postMeta(
+    {
+      messaging_product: "whatsapp",
+      recipient_type: "individual",
+      to: input.to,
+      type: "template",
+      template: {
+        name: input.name,
+        language: { code: input.language },
+        ...(components ? { components } : {}),
+      },
+    },
+    config,
+  );
 }
 
 /** Uploads media bytes and resolves with the Meta media id. */

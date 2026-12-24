@@ -120,6 +120,10 @@ export function botCopy(config: Record<string, unknown>): BotCopy {
     referralReward: text("copy.referral_reward"),
     referralCapped: text("copy.referral_capped"),
     arabicInvite: text("copy.arabic_invite"),
+    promo: text("copy.promo"),
+    promoDetail: text("copy.promo_detail"),
+    promoStartedAt: text("copy.promo_started_at"),
+    promoUntil: text("copy.promo_until"),
   };
 }
 

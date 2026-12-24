@@ -1,11 +1,11 @@
 /**
  * Curated skill catalog.
  *
- * Source: the external OpenBot skill pack (skill_dialect_tunisian,
+ * Source: the historical external OpenBot skill pack (skill_dialect_tunisian,
  * skill_bills, skill_flous_*, skill_admin_*, skill_trust_*, ...). Only the
  * operational part is kept: no research tables, no raw sources, no claims
- * that the app cannot verify at runtime. Longer references stay in
- * `openbot/` for humans; the bot gets these compact playbooks.
+ * that the app cannot verify at runtime. The bot gets these compact
+ * playbooks; the raw pack is not part of this repository.
  */
 
 import type { Skill, SkillId } from "./types";
@@ -209,6 +209,23 @@ const TASK_CRAFT: Skill = {
 - ما تنفّذش مهام خارجية بلا أداة؛ إذا ما فمّاش، قول شنوة ينجم يعمل المستخدم.`,
 };
 
+const APPS: Skill = {
+  id: "apps",
+  label: "التطبيقات والربط",
+  maxChars: 1_250,
+  triggers:
+    /(gmail|outlook|canva|github|notion|slack|google\s*(?:drive|calendar|docs|sheets)|googledrive|googlecalendar|drive|calendar|التطبيقات|تطبيقات|اربط|ربطني|ربطلي|ربط\s+تطبيق|composio)/i,
+  content: `# التطبيقات والربط (Gmail / Drive / Canva / GitHub ...)
+- التطبيقات المتاحة للربط (Pro / Studio Pro): Gmail (بريد: قراءة، بحث، إرسال)، Outlook (بريد Microsoft وتقويم)، Google Calendar (مواعيد)، Google Drive (ملفات ومجلدات)، Canva (تصاميم)، GitHub (مستودعات، issues، pull requests)، Notion (صفحات وقواعد بيانات)، Slack (قنوات ورسائل).
+- الربط: المستخدم يكتب «اربط Gmail» أو اسم التطبيق. النظام يولّد صفحة ربط مؤمّنة على agent.sahbi.tn فيها زر التصريح. ما تعطيش روابط خارجية من عندك، وما تخترعش رابط ربط. بعد ما يكمّل المستخدم يقول «تم» باش نتأكدو من الحالة الحقيقية في Composio.
+- القراءة والبحث والقوائم (get/list/search/fetch): تتنفّذ مباشرة بلا سؤال تأكيد.
+- الكتابة والإرسال والحذف (send/create/update/delete): لخّص العملية في سطر واطلب «أكد» مرة وحدة فقط؛ لا تطلب تأكيداً لكل خطوة داخل نفس الطلب.
+- إذا التطبيق موش مربوط: اقترح عليه «اربط <الاسم>» بدل ما تقول «ما نجمش».
+- إذا طلب تطبيقاً غير موجود في القائمة: قول بصراحة إنه موش مدعوم حالياً واقترح البديل المتاح.
+- لخّص نتائج الأدوات بالدارجة (عنوان، مرسل، تاريخ، رابط مفيد)؛ ممنوع لصق JSON خام أو معرّفات تقنية.
+- الصلاحية عامة: ما تطلبش كلمة سر ولا OTP من المستخدم، وما تشاركش معطياته مع طرف آخر.`,
+};
+
 export const SKILLS: readonly Skill[] = [
   DIALECT_CORE,
   BILLS,
@@ -222,6 +239,7 @@ export const SKILLS: readonly Skill[] = [
   STUDY_SUMMARY,
   CALM_FOCUS,
   TASK_CRAFT,
+  APPS,
 ];
 
 export function getSkill(id: SkillId): Skill {

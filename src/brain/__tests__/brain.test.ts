@@ -101,6 +101,39 @@ describe("runBrainTurn", () => {
     expect(result.text).toContain("أكدلي");
   });
 
+  it("retries instead of relaying a leaked textual tool call", async () => {
+    const generate = vi
+      .fn<(input: ContentTurnInput) => Promise<ContentTurnResult>>()
+      .mockResolvedValueOnce(
+        turn({
+          text: "declaration:default_api:sahbi_app_list_tools(toolkit:canva)",
+        }),
+      )
+      .mockResolvedValueOnce(turn({ text: "باهي، توة نتحقق من Canva." }));
+
+    const result = await runBrainTurn(baseInput({ generate }));
+
+    expect(result.text).toBe("باهي، توة نتحقق من Canva.");
+    expect(result.text).not.toContain("declaration");
+    expect(generate).toHaveBeenCalledTimes(2);
+    const retry = JSON.stringify(generate.mock.calls[1]![0].contents);
+    expect(retry).toContain("appel d'outil en texte");
+  });
+
+  it("never returns a leaked trace when the retry budget is exhausted", async () => {
+    const generate = vi
+      .fn<(input: ContentTurnInput) => Promise<ContentTurnResult>>()
+      .mockResolvedValue(
+        turn({ text: "declaration:default_api:sahbi_app_list_tools(toolkit:canva)" }),
+      );
+
+    const result = await runBrainTurn(baseInput({ generate, maxRounds: 1 }));
+
+    expect(result.text.length).toBeGreaterThan(0);
+    expect(result.text).not.toContain("declaration");
+    expect(result.text).not.toContain("sahbi_app_list_tools");
+  });
+
   it("caps the total number of tool calls", async () => {
     const manyCalls = Array.from({ length: BRAIN_MAX_TOOL_CALLS + 3 }, (_, i) => ({
       name: "sahbi_task_list",

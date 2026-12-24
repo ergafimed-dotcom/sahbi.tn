@@ -11,9 +11,13 @@ import {
   createFollowUpExecutor,
   createFollowUpScheduleNext,
   createFollowUpTargetReader,
+  createRecurringExecutor,
   createReminderExecutor,
+  createReminderSender,
   createSupabaseJobStore,
+  enqueueRecurringOccurrence,
   followUpTickMinutes,
+  normalizeRecurrenceRule,
   runDueJobs,
   trimMessagesPerUser,
   type DueJob,
@@ -86,9 +90,12 @@ export async function GET(request: Request): Promise<Response> {
 
   // Self-learning backbone (migration 0031). Off unless
   // SAHBI_LEARNING_ENABLED=true; a failure here never blocks the other jobs.
+  // `?learning=force` runs the daily pass now (ops/testing) behind the same
+  // shared-secret guard.
+  const forceLearning = new URL(request.url).searchParams.get("learning") === "force";
   let learning: LearningTickResult | { failed: true };
   try {
-    learning = await runLearningTick();
+    learning = await runLearningTick({ force: forceLearning });
   } catch (error) {
     logger.error("jobs.learning_failed", {
       error: error instanceof Error ? error.message : String(error),
@@ -104,6 +111,24 @@ export async function GET(request: Request): Promise<Response> {
   }
 
   const supabase = getSupabaseAdmin();
+  // Free text inside the 24h window; approved template fallback outside it.
+  const reminderSender = createReminderSender({
+    accessToken,
+    phoneNumberId,
+    apiVersion,
+    templateName: env[SERVER_ENV.whatsappTemplateReminder],
+    templateLanguage: env[SERVER_ENV.whatsappTemplateReminderLang],
+  });
+  const resolveUserPhone = async (userId: string): Promise<string | null> => {
+    const { data, error } = await supabase
+      .from("users")
+      .select("phone")
+      .eq("id", userId)
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    return data?.phone ?? null;
+  };
+
   const reminderExecutor = createReminderExecutor({
     async getCommitment(id) {
       const { data, error } = await supabase
@@ -114,32 +139,68 @@ export async function GET(request: Request): Promise<Response> {
       if (error) throw new Error(error.message);
       return data as { id: string; user_id: string; title: string; status: string } | null;
     },
-    async getUserPhone(userId) {
+    getUserPhone: resolveUserPhone,
+    async send({ to, text }) {
+      await reminderSender({ to, text });
+    },
+  });
+
+  const recurringExecutor = createRecurringExecutor({
+    async getTask(id) {
       const { data, error } = await supabase
-        .from("users")
-        .select("phone")
-        .eq("id", userId)
+        .from("recurring_tasks")
+        .select("id, user_id, title, rule, timezone, status")
+        .eq("id", id)
         .maybeSingle();
       if (error) throw new Error(error.message);
-      return data?.phone ?? null;
+      if (!data) return null;
+      const row = data as {
+        id: string;
+        user_id: string;
+        title: string;
+        rule: unknown;
+        timezone?: string | null;
+        status: string;
+      };
+      let rule;
+      try {
+        rule = normalizeRecurrenceRule(row.rule);
+      } catch {
+        return null;
+      }
+      return {
+        id: row.id,
+        user_id: row.user_id,
+        title: row.title,
+        rule,
+        timezone: row.timezone || "Africa/Tunis",
+        status: row.status,
+      };
+    },
+    getUserPhone: resolveUserPhone,
+    async enqueueNext(input) {
+      await enqueueRecurringOccurrence(input);
+    },
+    async updateAfterRun(id, patch) {
+      const { error } = await supabase
+        .from("recurring_tasks")
+        .update({
+          last_run_at: patch.lastRunAt,
+          next_run_at: patch.nextRunAt,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", id);
+      if (error) throw new Error(error.message);
     },
     async send({ to, text }) {
-      await sendMetaText({ to, text }, { accessToken, phoneNumberId, apiVersion });
+      await reminderSender({ to, text });
     },
   });
 
   const backgroundExecutor = createBackgroundExecutor({
-    async getUserPhone(userId) {
-      const { data, error } = await supabase
-        .from("users")
-        .select("phone")
-        .eq("id", userId)
-        .maybeSingle();
-      if (error) throw new Error(error.message);
-      return data?.phone ?? null;
-    },
+    getUserPhone: resolveUserPhone,
     async send({ to, text }) {
-      await sendMetaText({ to, text }, { accessToken, phoneNumberId, apiVersion });
+      await reminderSender({ to, text });
     },
     async trimMessages(keep) {
       const result = await trimMessagesPerUser({ keep });
@@ -186,6 +247,9 @@ export async function GET(request: Request): Promise<Response> {
       async execute(job: DueJob) {
         if (job.kind === "commitment_reminder") {
           return reminderExecutor.execute(job);
+        }
+        if (job.kind === "recurring_reminder") {
+          return recurringExecutor.execute(job);
         }
         if (job.kind === "follow_up") {
           return followUpExecutor.execute(job);

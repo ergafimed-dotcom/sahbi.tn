@@ -15,14 +15,24 @@ import { getSupabaseAdmin } from "@/lib/supabase/client";
 import { createSupabaseMemoryService } from "@/memory";
 
 import {
+  INTEGRATION_LABELS,
   INTEGRATION_PROVIDERS,
+  INTEGRATION_SERVICES,
+  integrationLabel,
   isIntegrationProvider,
   TOOLKIT_BY_PROVIDER,
   type IntegrationProvider,
 } from "./catalog";
 import { listUserConnectedAccounts } from "./sessions";
 
-export { INTEGRATION_PROVIDERS, isIntegrationProvider, TOOLKIT_BY_PROVIDER };
+export {
+  INTEGRATION_LABELS,
+  INTEGRATION_PROVIDERS,
+  INTEGRATION_SERVICES,
+  integrationLabel,
+  isIntegrationProvider,
+  TOOLKIT_BY_PROVIDER,
+};
 export type { IntegrationProvider };
 
 export interface IntegrationLinkRequest {

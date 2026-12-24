@@ -44,12 +44,6 @@ export const SERVER_ENV = {
   edgeTtsVoice: "EDGE_TTS_VOICE",
   /** Bearer secret that protects the Sahbi MCP endpoint (/api/mcp). */
   sahbiMcpSecret: "SAHBI_MCP_SECRET",
-  /** Local OpenBot automation API (only when Local scripts is enabled). */
-  openbotLocalUrl: "OPENBOT_LOCAL_URL",
-  openbotLocalToken: "OPENBOT_LOCAL_TOKEN",
-  openbotAgentId: "OPENBOT_AGENT_ID",
-  /** Shared folder where OpenBot writes generated files (default ~/OpenBot/Shared). */
-  openbotSharedDir: "OPENBOT_SHARED_DIR",
   /** Vercel cron secret (Authorization: Bearer). */
   cronSecret: "CRON_SECRET",
   /** Meta WhatsApp Cloud API gateway. */
@@ -58,6 +52,13 @@ export const SERVER_ENV = {
   whatsappAccessToken: "WHATSAPP_ACCESS_TOKEN",
   whatsappPhoneNumberId: "WHATSAPP_PHONE_NUMBER_ID",
   whatsappApiVersion: "WHATSAPP_API_VERSION",
+  /**
+   * Optional approved Meta template used for reminders sent outside the
+   * 24-hour customer service window (session error 131047). Empty keeps the
+   * plain text path only.
+   */
+  whatsappTemplateReminder: "WHATSAPP_TEMPLATE_REMINDER",
+  whatsappTemplateReminderLang: "WHATSAPP_TEMPLATE_REMINDER_LANG",
   /** Emotional reaction hints on inbound messages: "off" disables them. */
   sahbiReactions: "SAHBI_REACTIONS",
   /** Canva REST API app (developer.canva.com -> your app credentials). */
@@ -97,6 +98,16 @@ export const SERVER_ENV = {
   learningMaxSignals: "LEARNING_MAX_SIGNALS",
   /** Embedding model id; empty keeps V1 on deterministic Jaccard only. */
   learningEmbedModel: "LEARNING_EMBED_MODEL",
+  /**
+   * Email verification of the site account (6-digit code). Resend sends the
+   * mail; SAHBI_EMAIL_FROM is the verified sender; SAHBI_EMAIL_SECRET peppers
+   * the code digest (falls back to the service-role key when absent).
+   */
+  resendApiKey: "RESEND_API_KEY",
+  sahbiEmailFrom: "SAHBI_EMAIL_FROM",
+  sahbiEmailSecret: "SAHBI_EMAIL_SECRET",
+  /** Local only: echo the code in the API response (never in production). */
+  sahbiEmailDevEcho: "SAHBI_EMAIL_DEV_ECHO",
 } as const;
 
 export const PUBLIC_ENV = {

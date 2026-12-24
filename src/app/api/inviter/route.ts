@@ -1,15 +1,19 @@
 /**
  * Invitation form endpoint.
  *
- * Validates the card, then mints (or returns) the person’s SAHBI-XXXXXX code
- * through `create_invitation_request` (0022). The code is also the referral
- * code friends can use on WhatsApp once the inviter’s account is linked.
+ * Validates the card, then mints (or returns) the person’s
+ * SAHBI-XXXXXX invitation code through `create_invitation_request`
+ * (0022/0037). This father code hosts the 4 child slots and is also the
+ * WhatsApp activation code; WA.ME-REF-XXXXXX is conversion only.
  */
 
 import { z } from "zod";
 
 import { getSupabaseAdmin } from "@/lib/supabase/client";
+import { logger } from "@/lib/logger";
+import { normalizePhone, phoneMatches } from "@/lib/phone";
 import { clientKey, rateLimit, rateLimitResponse } from "@/lib/rate-limit";
+import { reentryState } from "@/lib/site-chat";
 import { GOVERNORATES, HELP_AREAS } from "@/lib/tunisia";
 
 export const runtime = "nodejs";
@@ -66,6 +70,87 @@ export async function POST(request: Request): Promise<Response> {
     );
   }
 
+  // Store E.164 (+216 by default): the bot links the form row to the
+  // account by matching this number against the WhatsApp sender.
+  const phone = normalizePhone(parsed.data.whatsapp);
+  if (!phone.ok) {
+    return Response.json(
+      { error: "Requête invalide.", issues: ["Numéro WhatsApp invalide."] },
+      { status: 400 },
+    );
+  }
+
+  // One unified re-entry check BEFORE minting anything: a number that already
+  // owns an account gets its original code and its real balance (with the
+  // exhausted state), never a second code. Matching is tolerant because
+  // identities were stored as +216…, 216… or the national part.
+  const admin = getSupabaseAdmin();
+  const digits = phone.e164.replace(/\D/g, "");
+  let existingAccount: {
+    referral_code?: string | null;
+    credits?: number | null;
+    plan?: string | null;
+  } | null = null;
+  try {
+    const { data: identities, error } = await admin
+      .from("account_identities")
+      .select("phone,account_id")
+      .ilike("phone", `%${digits.slice(-8)}`)
+      .limit(20);
+    if (error) throw new Error(error.message);
+    const match = ((identities ?? []) as Array<{ phone: string; account_id: string }>).find(
+      (row) => phoneMatches(row.phone, digits),
+    );
+    if (match) {
+      const { data: account, error: accountError } = await admin
+        .from("accounts")
+        .select("referral_code,credits,plan")
+        .eq("id", match.account_id)
+        .maybeSingle();
+      if (accountError) throw new Error(accountError.message);
+      existingAccount =
+        (account as {
+          referral_code?: string | null;
+          credits?: number | null;
+          plan?: string | null;
+        } | null) ?? null;
+    }
+  } catch (error) {
+    logger.error("inviter.reentry_lookup_failed", {
+      message: error instanceof Error ? error.message : "unknown",
+    });
+    // Fail closed: never mint a code when the identity check itself failed.
+    return Response.json(
+      { error: "Impossible de vérifier ce numéro maintenant. Réessaie." },
+      { status: 503 },
+    );
+  }
+
+  if (existingAccount) {
+    const state = reentryState(existingAccount);
+    const code = existingAccount.referral_code ?? "";
+    logger.info("inviter.existing_account", {
+      exhausted: state.exhausted,
+      hasCode: code.length > 0,
+    });
+    return Response.json(
+      {
+        created: false,
+        existing: true,
+        exhausted: state.exhausted,
+        credits: state.credits,
+        plan: state.plan,
+        request: {
+          inviteCode: code,
+          firstName: parsed.data.firstName,
+          lastName: parsed.data.lastName,
+          createdAt: new Date().toISOString(),
+        },
+      },
+      { headers: { "cache-control": "no-store" } },
+    );
+  }
+
   try {
     const { data, error } = await getSupabaseAdmin().rpc("create_invitation_request", {
       p_first_name: parsed.data.firstName,
@@ -73,7 +158,7 @@ export async function POST(request: Request): Promise<Response> {
       p_email: parsed.data.email,
       p_help_area: parsed.data.helpArea,
       p_governorate: parsed.data.governorate,
-      p_whatsapp: parsed.data.whatsapp,
+      p_whatsapp: phone.e164,
       p_accepted_terms: parsed.data.acceptedTerms,
     });
     if (error) throw new Error(error.message);

@@ -13,6 +13,7 @@ export const SKILL_IDS = [
   "study-summary",
   "calm-focus",
   "task-craft",
+  "apps",
 ] as const;
 
 export type SkillId = (typeof SKILL_IDS)[number];
