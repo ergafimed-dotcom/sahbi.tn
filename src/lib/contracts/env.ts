@@ -125,6 +125,8 @@ export const SERVER_ENV = {
    */
   telegramBotToken: "TELEGRAM_BOT_TOKEN",
   telegramWebhookSecret: "TELEGRAM_WEBHOOK_SECRET",
+  /** Public origin that reaches /api/* (defaults to the Vercel production URL). */
+  telegramWebhookBaseUrl: "TELEGRAM_WEBHOOK_BASE_URL",
   telegramBotUsername: "TELEGRAM_BOT_USERNAME",
   /**
    * WhatsApp cost controls:

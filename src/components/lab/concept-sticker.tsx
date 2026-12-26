@@ -491,7 +491,7 @@ export function ConceptSticker({
                     {HERO_KICKER}
                   </Sticker>
                   <Sticker rot={3} className="bg-[var(--accent-2)] text-white">
-                    WhatsApp + Telegram
+                    {telegramHref ? "WhatsApp + Telegram" : "WhatsApp only"}
                   </Sticker>
                 </div>
               </Reveal>

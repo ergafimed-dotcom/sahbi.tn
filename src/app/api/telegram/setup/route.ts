@@ -4,8 +4,9 @@
  *   POST /api/telegram/setup   Authorization: Bearer <SAHBI_MCP_SECRET|CRON_SECRET>
  *   GET  /api/telegram/setup   -> current webhook info
  *
- * Requires TELEGRAM_BOT_TOKEN, TELEGRAM_WEBHOOK_SECRET and NEXT_PUBLIC_SITE_URL
- * (or SAHBI_MY_BASE_URL / https://sahbi.tn fallback).
+ * Requires TELEGRAM_BOT_TOKEN, TELEGRAM_WEBHOOK_SECRET and a public API base:
+ * TELEGRAM_WEBHOOK_BASE_URL, else VERCEL_PROJECT_PRODUCTION_URL, else
+ * https://sahbi-tn.vercel.app (sahbi.tn/* is a static worker, its /api/* 404s).
  */
 
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -35,9 +36,12 @@ function readConfig() {
   const env = getServerEnv();
   const token = env[SERVER_ENV.telegramBotToken] ?? "";
   const secret = env[SERVER_ENV.telegramWebhookSecret] ?? "";
-  const site =
-    (process.env.NEXT_PUBLIC_SITE_URL ?? "").trim().replace(/\/+$/, "") ||
-    "https://sahbi.tn";
+  const explicitBase = (env[SERVER_ENV.telegramWebhookBaseUrl] ?? "").trim();
+  const vercelHost = (process.env.VERCEL_PROJECT_PRODUCTION_URL ?? "").trim();
+  const rawBase =
+    explicitBase ||
+    (vercelHost ? `https://${vercelHost}` : "https://sahbi-tn.vercel.app");
+  const site = rawBase.replace(/\/+$/, "");
   const secrets = [env[SERVER_ENV.sahbiMcpSecret], env[SERVER_ENV.cronSecret]].filter(
     (value): value is string => Boolean(value),
   );

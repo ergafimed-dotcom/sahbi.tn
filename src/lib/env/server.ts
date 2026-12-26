@@ -69,6 +69,7 @@ const serverEnvSchema = z.object({
   [SERVER_ENV.sahbiEmailDevEcho]: optionalNonEmpty,
   [SERVER_ENV.telegramBotToken]: optionalNonEmpty,
   [SERVER_ENV.telegramWebhookSecret]: optionalNonEmpty,
+  [SERVER_ENV.telegramWebhookBaseUrl]: optionalNonEmpty,
   [SERVER_ENV.telegramBotUsername]: optionalNonEmpty,
   [SERVER_ENV.whatsappAckDelayMs]: optionalNonEmpty,
   [SERVER_ENV.whatsappServiceQuotaAlert]: optionalNonEmpty,
