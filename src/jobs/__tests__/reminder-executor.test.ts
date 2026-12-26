@@ -35,7 +35,14 @@ describe("reminder executor", () => {
   it("sends the reminder for an open commitment", async () => {
     const { context, sent } = createContext();
     await createReminderExecutor(context).execute(job);
-    expect(sent).toEqual([{ to: "+21628287799", text: "⏰ تذكير: Call Sami" }]);
+    expect(sent).toEqual([
+      {
+        to: "+21628287799",
+        text: "⏰ تذكير: Call Sami",
+        userId: "u1",
+        dedupeKey: "reminder:j1",
+      },
+    ]);
   });
 
   it("returns the Meta message id and records the sent reminder", async () => {

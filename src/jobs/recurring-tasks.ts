@@ -283,7 +283,13 @@ export interface RecurringContext {
     label?: string;
   }): Promise<void>;
   updateAfterRun?(id: string, patch: { lastRunAt: string; nextRunAt: string }): Promise<void>;
-  send(input: { to: string; text: string; title: string }): Promise<string[] | void>;
+  send(input: {
+    to: string;
+    text: string;
+    title: string;
+    userId: string;
+    dedupeKey?: string;
+  }): Promise<string[] | void>;
   /** Best-effort persistence of the sent reminder (never blocks delivery). */
   recordSent?(input: RecurringSentRecord): Promise<void>;
   now?: () => Date;
@@ -344,6 +350,8 @@ export function createRecurringExecutor(context: RecurringContext): JobExecutor 
         to: phone,
         title: task.title,
         text,
+        userId: task.user_id,
+        dedupeKey: `recurring:${job.id}`,
       });
       const waMessageIds = Array.isArray(sent)
         ? sent.filter((id): id is string => typeof id === "string" && id.length > 0)

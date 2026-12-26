@@ -148,6 +148,7 @@ import {
   parseReminderRequest,
   wantsWakeAlarm,
   parseWebRequest,
+  fitsSingleMetaMessage,
   sendMetaDocument,
   sendMetaImage,
   sendMetaReaction,
@@ -758,7 +759,9 @@ export async function POST(request: Request): Promise<Response> {
       ): Promise<string> => {
         const stripped = stripLeakedToolTraces(reply);
         let out = stripped.length > 0 ? stripped : TOOL_TRACE_FALLBACK;
-        if (needsExternalPage(out)) {
+        // One Service message per answer: long OR un-splittable replies become
+        // one page link instead of several Meta text messages.
+        if (needsExternalPage(out) || !fitsSingleMetaMessage(out)) {
           const startedAt = Date.now();
           try {
             out = `✅ هاك الصفحة كاملة:\n${await publishTextPage(phone, out)}`;

@@ -28,7 +28,13 @@ const job: DueJob = {
 };
 
 function createContext(overrides: Partial<RecurringContext> = {}) {
-  const sent: Array<{ to: string; text: string; title: string }> = [];
+  const sent: Array<{
+    to: string;
+    text: string;
+    title: string;
+    userId: string;
+    dedupeKey?: string;
+  }> = [];
   const enqueued: Array<{ recurrenceId: string; runAt: string; label?: string }> = [];
   const updated: Array<{ id: string; nextRunAt: string }> = [];
   const context: RecurringContext = {
@@ -66,7 +72,13 @@ describe("recurring executor", () => {
       { recurrenceId: "r1", runAt: "2026-12-12T09:00:00.000Z" },
     ]);
     expect(sent).toEqual([
-      { to: "+21628287799", text: "⏰ تذكير: قراءة كتاب", title: "قراءة كتاب" },
+      {
+        to: "+21628287799",
+        text: "⏰ تذكير: قراءة كتاب",
+        title: "قراءة كتاب",
+        userId: "u1",
+        dedupeKey: "recurring:j1",
+      },
     ]);
     expect(updated).toEqual([{ id: "r1", nextRunAt: "2026-12-12T09:00:00.000Z" }]);
   });

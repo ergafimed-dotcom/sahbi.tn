@@ -245,6 +245,20 @@ export function chunkMetaText(text: string, limit: number = META_TEXT_LIMIT): st
   return chunks.length > 0 ? chunks : [""];
 }
 
+/**
+ * True when `text` leaves as ONE WhatsApp text message. Every extra chunk is
+ * a separate Service message (and potentially separately billed), so callers
+ * publish long answers as a page instead of splitting them.
+ */
+export function fitsSingleMetaMessage(
+  text: string,
+  limit: number = META_TEXT_LIMIT,
+): boolean {
+  return (
+    splitMessage(stripEmDashes(text), limit).filter((chunk) => chunk.length > 0).length <= 1
+  );
+}
+
 export interface MetaSendConfig {
   accessToken: string;
   phoneNumberId: string;

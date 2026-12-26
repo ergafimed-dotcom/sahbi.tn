@@ -17,6 +17,7 @@ import { needsExternalPage } from "@/lib/pages/answer";
 import { sanitizeOutgoingLinks, type OutgoingLinkCheck } from "@/lib/pages/links";
 import { stripLeakedToolTraces, TOOL_TRACE_FALLBACK } from "@/lib/text/tool-trace";
 
+import { fitsSingleMetaMessage } from "./meta";
 import { chunkPauseMs } from "./rhythm";
 
 export interface OutgoingLogger {
@@ -81,7 +82,13 @@ export function createOutgoingTextSender(deps: OutgoingTextDeps) {
     }
     const fresh = new Set(input.exemptLinks ?? []);
 
-    if (deps.publishPage && needsExternalPage(finalText)) {
+    // One Service message per answer: anything that would be split into
+    // several WhatsApp text chunks (or is already page-worthy) becomes one
+    // page link instead.
+    if (
+      deps.publishPage &&
+      (needsExternalPage(finalText) || !fitsSingleMetaMessage(finalText))
+    ) {
       const startedAt = Date.now();
       try {
         const url = await deps.publishPage(input.to, finalText);

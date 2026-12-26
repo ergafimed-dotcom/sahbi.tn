@@ -13,15 +13,25 @@ interface JobRow {
 }
 
 function toJob(row: JobRow): DueJob {
+  const payload =
+    typeof row.payload === "object" && row.payload !== null
+      ? (row.payload as Record<string, unknown>)
+      : {};
+  // Reminders for the same WhatsApp number are grouped so the runner can
+  // deliver simultaneous ones as a single message.
+  const groupable =
+    row.kind === "commitment_reminder" || row.kind === "recurring_reminder";
+  const groupKey =
+    groupable && typeof payload.phone === "string" && payload.phone.length > 0
+      ? `reminder:${payload.phone}`
+      : undefined;
   return {
     id: row.id,
     kind: row.kind,
-    payload:
-      typeof row.payload === "object" && row.payload !== null
-        ? (row.payload as Record<string, unknown>)
-        : {},
+    payload,
     attempts: row.attempts ?? 0,
     ...(row.run_at ? { runAt: row.run_at } : {}),
+    ...(groupKey ? { groupKey } : {}),
   };
 }
 

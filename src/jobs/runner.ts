@@ -1,4 +1,4 @@
-/** Durable job loop: claim due jobs, execute, mark done/failed. */
+/** Durable job loop: claim due jobs, execute (or batch), mark done/failed. */
 
 import { newTraceId } from "@/lib/contracts/trace";
 
@@ -9,6 +9,11 @@ export interface DueJob {
   attempts: number;
   /** Scheduled occurrence instant, when the store provides it. */
   runAt?: string;
+  /**
+   * Optional grouping key: due jobs sharing it can be delivered together by
+   * `executeBatch` as one message instead of one message per job.
+   */
+  groupKey?: string;
 }
 
 /** Outcome metadata an executor can return for the job row. */
@@ -30,6 +35,13 @@ export interface JobStore {
 
 export interface JobExecutor {
   execute(job: DueJob): Promise<JobExecutionResult | void>;
+  /**
+   * Optional batched delivery for jobs sharing a `groupKey`. Receives every due
+   * job of one group; returns per-job results keyed by job id (or nothing).
+   */
+  executeBatch?(
+    jobs: DueJob[],
+  ): Promise<Record<string, JobExecutionResult | void> | void>;
 }
 
 /** Trace id of a job execution: payload trace when present, else a fresh id. */
@@ -57,6 +69,38 @@ export function jobRetryDelayMs(attempts: number): number {
   return Math.min(JOB_RETRY_BASE_MS * 2 ** Math.max(0, attempts), JOB_RETRY_MAX_MS);
 }
 
+type RunUnit =
+  | { kind: "single"; job: DueJob }
+  | { kind: "batch"; key: string; jobs: DueJob[] };
+
+/** Groups batchable jobs by groupKey, keeping first-seen job order. */
+function planUnits(
+  due: readonly DueJob[],
+  canBatch: boolean,
+): RunUnit[] {
+  const units: RunUnit[] = [];
+  const batches = new Map<string, Extract<RunUnit, { kind: "batch" }>>();
+  for (const job of due) {
+    if (canBatch && job.groupKey) {
+      const existing = batches.get(job.groupKey);
+      if (existing) {
+        existing.jobs.push(job);
+      } else {
+        const unit: Extract<RunUnit, { kind: "batch" }> = {
+          kind: "batch",
+          key: job.groupKey,
+          jobs: [job],
+        };
+        batches.set(job.groupKey, unit);
+        units.push(unit);
+      }
+    } else {
+      units.push({ kind: "single", job });
+    }
+  }
+  return units;
+}
+
 export async function runDueJobs(input: {
   store: JobStore;
   executor: JobExecutor;
@@ -69,23 +113,47 @@ export async function runDueJobs(input: {
   let done = 0;
   let failed = 0;
   let retried = 0;
-  for (const job of due) {
+
+  const recordFailure = async (job: DueJob, error: unknown): Promise<void> => {
+    const message = error instanceof Error ? error.message : String(error);
+    // A reminder must not disappear because of one transient send error.
+    if (job.attempts < JOB_MAX_ATTEMPTS && input.store.reschedule) {
+      const runAt = new Date(
+        new Date(nowIso).getTime() + jobRetryDelayMs(job.attempts),
+      ).toISOString();
+      await input.store.reschedule(job.id, message, runAt);
+      retried += 1;
+    } else {
+      await input.store.markFailed(job.id, message);
+      failed += 1;
+    }
+  };
+
+  const units = planUnits(due, Boolean(input.executor.executeBatch));
+  for (const unit of units) {
+    if (unit.kind === "single" || unit.jobs.length < 2) {
+      const job = unit.kind === "single" ? unit.job : unit.jobs[0]!;
+      try {
+        const result = await input.executor.execute(job);
+        await input.store.markDone(job.id, result ?? undefined);
+        done += 1;
+      } catch (error) {
+        await recordFailure(job, error);
+      }
+      continue;
+    }
+
     try {
-      const result = await input.executor.execute(job);
-      await input.store.markDone(job.id, result ?? undefined);
-      done += 1;
+      const results = await input.executor.executeBatch!(unit.jobs);
+      for (const job of unit.jobs) {
+        const result = results ? results[job.id] : undefined;
+        await input.store.markDone(job.id, result ?? undefined);
+        done += 1;
+      }
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      // A reminder must not disappear because of one transient send error.
-      if (job.attempts < JOB_MAX_ATTEMPTS && input.store.reschedule) {
-        const runAt = new Date(
-          new Date(nowIso).getTime() + jobRetryDelayMs(job.attempts),
-        ).toISOString();
-        await input.store.reschedule(job.id, message, runAt);
-        retried += 1;
-      } else {
-        await input.store.markFailed(job.id, message);
-        failed += 1;
+      // Every job of the failed batch is retried/parked independently.
+      for (const job of unit.jobs) {
+        await recordFailure(job, error);
       }
     }
   }

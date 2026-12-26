@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   chunkMetaText,
+  fitsSingleMetaMessage,
   markMetaMessageRead,
   parseMetaMessages,
   parseMetaStatuses,
@@ -528,5 +529,12 @@ describe("Meta delivery statuses", () => {
         ],
       }),
     ).toEqual([]);
+  });
+
+  it("flags texts that would split into more than one Service message", () => {
+    expect(fitsSingleMetaMessage("جواب قصير")).toBe(true);
+    expect(fitsSingleMetaMessage("ا".repeat(4096))).toBe(true);
+    expect(fitsSingleMetaMessage("ا".repeat(4097))).toBe(false);
+    expect(fitsSingleMetaMessage("ا".repeat(4097), 4096)).toBe(false);
   });
 });

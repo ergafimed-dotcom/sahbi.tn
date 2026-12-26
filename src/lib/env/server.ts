@@ -67,6 +67,12 @@ const serverEnvSchema = z.object({
   [SERVER_ENV.sahbiEmailFrom]: optionalNonEmpty,
   [SERVER_ENV.sahbiEmailSecret]: optionalNonEmpty,
   [SERVER_ENV.sahbiEmailDevEcho]: optionalNonEmpty,
+  [SERVER_ENV.telegramBotToken]: optionalNonEmpty,
+  [SERVER_ENV.telegramWebhookSecret]: optionalNonEmpty,
+  [SERVER_ENV.telegramBotUsername]: optionalNonEmpty,
+  [SERVER_ENV.whatsappAckDelayMs]: optionalNonEmpty,
+  [SERVER_ENV.whatsappServiceQuotaAlert]: optionalNonEmpty,
+  [SERVER_ENV.whatsappReminderTemplateEnabled]: optionalNonEmpty,
 });
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>;

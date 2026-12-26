@@ -29,12 +29,24 @@ function optional(value: string | undefined): string | null {
 export function getPublicEnv(): PublicEnv {
   const siteUrl = process.env.NEXT_PUBLIC_SITE_URL?.trim();
   const openingMessage = process.env.NEXT_PUBLIC_OPENING_MESSAGE?.trim();
+  // Telegram deep link: explicit URL wins, otherwise build it from the bot
+  // username so one env variable is enough to light the button up.
+  const telegramUsername = (
+    process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME ??
+    process.env.TELEGRAM_BOT_USERNAME ??
+    ""
+  )
+    .trim()
+    .replace(/^@/, "");
+  const telegramUrl =
+    optional(process.env.NEXT_PUBLIC_TELEGRAM_URL) ??
+    (telegramUsername ? `https://t.me/${telegramUsername}?start=sahbi` : null);
   return {
     whatsappNumber: optional(process.env.NEXT_PUBLIC_WHATSAPP_NUMBER),
     siteUrl: siteUrl && siteUrl.length > 0 ? siteUrl : ENV_DEFAULTS.siteUrl,
     openingMessage:
       openingMessage && openingMessage.length > 0 ? openingMessage : OPENING_MESSAGE,
-    telegramUrl: optional(process.env.NEXT_PUBLIC_TELEGRAM_URL),
+    telegramUrl,
     signalUrl: optional(process.env.NEXT_PUBLIC_SIGNAL_URL),
     elementUrl: optional(process.env.NEXT_PUBLIC_ELEMENT_URL),
   };

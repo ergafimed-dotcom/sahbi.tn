@@ -22,6 +22,7 @@ import {
   type MetaInboundMessage,
   type MetaMessageStatus,
 } from "./meta";
+import { SERVER_ENV } from "@/lib/contracts/env";
 import { readBeforeTypingMs } from "./rhythm";
 import { DELIVERY_FAILURE_REPLIES, pickVariant } from "@/lib/reply-variants";
 
@@ -124,7 +125,21 @@ export interface WebhookTimers {
 
 export const TYPING_RENEW_MS = 20_000;
 /** After this delay the user gets a short "this may take a while" note. */
-export const ACK_DELAY_MS = 8_000;
+/**
+ * Cost control: the optional "I'm on it" text is itself a Service message.
+ * Waiting 20 s before sending it means fast replies (most of them) never pay
+ * for an extra bubble. Override with WHATSAPP_ACK_DELAY_MS; 0 disables it.
+ */
+export const ACK_DELAY_MS = 20_000;
+
+export function workingAckDelayMs(
+  env: Record<string, string | undefined> = process.env,
+): number {
+  const raw = (env[SERVER_ENV.whatsappAckDelayMs] ?? "").trim();
+  if (!raw) return ACK_DELAY_MS;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : ACK_DELAY_MS;
+}
 /** Consecutive messages within this window are merged into one answer. */
 export const MESSAGE_DEBOUNCE_MS = 1_500;
 import { pickWorkingAck, WORKING_ACK_PHRASES } from "./working-ack";
@@ -620,7 +635,10 @@ export async function handleMetaWebhook(
 
     // Long work warning: after ACK_DELAY_MS the user gets a short "I'm on it"
     // note, and it always lands before the result returned by `work`.
+    // WHATSAPP_ACK_DELAY_MS=0 turns the extra Service message off entirely.
     const runWithAck = async <T>(work: () => Promise<T>): Promise<T> => {
+      const ackDelayMs = workingAckDelayMs();
+      if (ackDelayMs <= 0) return work();
       let ackPromise: Promise<void> | null = null;
       const ackTimer =
         timers.setTimeout?.(() => {
@@ -632,7 +650,7 @@ export async function handleMetaWebhook(
               }),
             "whatsapp.ack_failed",
           );
-        }, ACK_DELAY_MS) ?? null;
+        }, ackDelayMs) ?? null;
       try {
         return await work();
       } finally {

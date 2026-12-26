@@ -32,7 +32,7 @@ export interface BrainPromptInput {
   /** Active learning compass (distilled lessons); null keeps the prompt lean. */
   compass?: string | null;
   now?: Date;
-  channel?: "whatsapp" | "site";
+  channel?: "whatsapp" | "site" | "telegram";
 }
 
 export interface BrainPrompt {

@@ -118,6 +118,24 @@ export const SERVER_ENV = {
   sahbiEmailSecret: "SAHBI_EMAIL_SECRET",
   /** Local only: echo the code in the API response (never in production). */
   sahbiEmailDevEcho: "SAHBI_EMAIL_DEV_ECHO",
+  /**
+   * Telegram bot (free channel): BotFather token, the secret Telegram must send
+   * back in `X-Telegram-Bot-Api-Secret-Token`, and the public @username used
+   * to build the t.me deep link on the site.
+   */
+  telegramBotToken: "TELEGRAM_BOT_TOKEN",
+  telegramWebhookSecret: "TELEGRAM_WEBHOOK_SECRET",
+  telegramBotUsername: "TELEGRAM_BOT_USERNAME",
+  /**
+   * WhatsApp cost controls:
+   *  - ACK delay before the optional "I'm on it" message (ms, default 20000;
+   *    0 disables the ack text entirely);
+   *  - Service-message monthly quota alert threshold (default 900 of 1000);
+   *  - reminder template fallback outside the 24h window (default on).
+   */
+  whatsappAckDelayMs: "WHATSAPP_ACK_DELAY_MS",
+  whatsappServiceQuotaAlert: "WHATSAPP_SERVICE_QUOTA_ALERT",
+  whatsappReminderTemplateEnabled: "WHATSAPP_REMINDER_TEMPLATE_ENABLED",
 } as const;
 
 export const PUBLIC_ENV = {
@@ -125,6 +143,7 @@ export const PUBLIC_ENV = {
   siteUrl: "NEXT_PUBLIC_SITE_URL",
   openingMessage: "NEXT_PUBLIC_OPENING_MESSAGE",
   telegramUrl: "NEXT_PUBLIC_TELEGRAM_URL",
+  telegramBotUsername: "NEXT_PUBLIC_TELEGRAM_BOT_USERNAME",
   signalUrl: "NEXT_PUBLIC_SIGNAL_URL",
   elementUrl: "NEXT_PUBLIC_ELEMENT_URL",
 } as const;

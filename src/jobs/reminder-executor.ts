@@ -24,7 +24,12 @@ export interface ReminderSentRecord {
 export interface ReminderContext {
   getCommitment(id: string): Promise<ReminderCommitment | null>;
   getUserPhone(userId: string): Promise<string | null>;
-  send(input: { to: string; text: string }): Promise<string[] | void>;
+  send(input: {
+    to: string;
+    text: string;
+    userId: string;
+    dedupeKey?: string;
+  }): Promise<string[] | void>;
   /** Best-effort persistence of the sent reminder (never blocks delivery). */
   recordSent?(input: ReminderSentRecord): Promise<void>;
 }
@@ -59,7 +64,12 @@ export function createReminderExecutor(context: ReminderContext): JobExecutor {
       if (!phone) throw new Error("No WhatsApp number for this user.");
 
       const text = reminderMessageText(commitment.title);
-      const sent = await context.send({ to: phone, text });
+      const sent = await context.send({
+        to: phone,
+        text,
+        userId: commitment.user_id,
+        dedupeKey: `reminder:${job.id}`,
+      });
       const waMessageIds = Array.isArray(sent)
         ? sent.filter((id): id is string => typeof id === "string" && id.length > 0)
         : [];

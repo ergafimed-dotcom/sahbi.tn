@@ -66,9 +66,16 @@ export {
 export {
   createReminderSender,
   isWhatsAppSessionWindowError,
+  isWithinSessionWindow,
+  SESSION_WINDOW_MS,
   type ReminderSender,
   type ReminderSenderConfig,
 } from "./reminder-delivery";
+export {
+  combineReminderTexts,
+  createReminderBatchExecutor,
+  type ReminderBatchContext,
+} from "./reminder-batch";
 export {
   composeCheckIn,
   createFollowUpExecutor,

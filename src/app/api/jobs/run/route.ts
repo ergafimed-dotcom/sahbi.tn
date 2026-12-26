@@ -12,9 +12,11 @@ import {
   createFollowUpScheduleNext,
   createFollowUpTargetReader,
   createRecurringExecutor,
+  createReminderBatchExecutor,
   createReminderExecutor,
   createReminderSender,
   createSupabaseJobStore,
+  isWithinSessionWindow,
   enqueueRecurringOccurrence,
   followUpTickMinutes,
   normalizeRecurrenceRule,
@@ -37,6 +39,9 @@ import { getSupabaseAdmin } from "@/lib/supabase/client";
 import { purgeDueDeletions } from "@/lib/privacy/deletion";
 import { createOutgoingTextSender } from "@/whatsapp/outgoing";
 import { sendMetaText } from "@/whatsapp";
+import { readMonthlyServiceUsage } from "@/whatsapp/usage";
+import { sendTelegramText } from "@/telegram/client";
+import { createSupabaseTelegramLinkStore } from "@/telegram/links";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -111,14 +116,23 @@ export async function GET(request: Request): Promise<Response> {
   }
 
   const supabase = getSupabaseAdmin();
+  const templateDisabled = ["false", "0", "off", "no"].includes(
+    (env[SERVER_ENV.whatsappReminderTemplateEnabled] ?? "").trim().toLowerCase(),
+  );
+  const reminderTemplateName = templateDisabled
+    ? ""
+    : env[SERVER_ENV.whatsappTemplateReminder] ?? "";
   // Free text inside the 24h window; approved template fallback outside it.
   const reminderSender = createReminderSender({
     accessToken,
     phoneNumberId,
     apiVersion,
-    templateName: env[SERVER_ENV.whatsappTemplateReminder],
+    templateName: reminderTemplateName,
     templateLanguage: env[SERVER_ENV.whatsappTemplateReminderLang],
   });
+  const telegramToken = (env[SERVER_ENV.telegramBotToken] ?? "").trim();
+  const telegramConfig = telegramToken ? { token: telegramToken } : null;
+  const telegramLinks = telegramConfig ? createSupabaseTelegramLinkStore() : null;
   const resolveUserPhone = async (userId: string): Promise<string | null> => {
     const { data, error } = await supabase
       .from("users")
@@ -127,6 +141,176 @@ export async function GET(request: Request): Promise<Response> {
       .maybeSingle();
     if (error) throw new Error(error.message);
     return data?.phone ?? null;
+  };
+  const lastUserMessageAt = async (userId: string): Promise<string | null> => {
+    const { data, error } = await supabase
+      .from("messages")
+      .select("created_at")
+      .eq("user_id", userId)
+      .eq("role", "user")
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    return (data as { created_at?: string } | null)?.created_at ?? null;
+  };
+
+  /**
+   * Cost-aware reminder delivery:
+   *  - inside the 24h Service window: WhatsApp free-form (free Service);
+   *  - outside it with a Telegram link: the SAME reminder on Telegram (free,
+   *    no Meta Utility template);
+   *  - outside it without Telegram: one approved Utility template (deduped).
+   */
+  const deliverReminder = async (input: {
+    to: string;
+    text: string;
+    userId?: string;
+    dedupeKey?: string;
+  }): Promise<string[]> => {
+    const dedupeKey = input.dedupeKey;
+    if (input.userId) {
+      const lastAt = await lastUserMessageAt(input.userId).catch(() => null);
+      if (!isWithinSessionWindow(lastAt)) {
+        const chatId = await telegramLinks
+          ?.findChatByPhone(input.to)
+          .catch(() => null);
+        if (chatId && telegramConfig) {
+          const sent = await sendTelegramText(
+            { chatId, text: input.text },
+            telegramConfig,
+          );
+          logger.info("jobs.reminder_via_telegram", {
+            user_id: input.userId,
+            chat_id: chatId,
+          });
+          return sent.messageIds.map((id) => `tg:${id}`);
+        }
+        if (reminderTemplateName) {
+          const ids = await reminderSender({
+            to: input.to,
+            text: input.text,
+            forceTemplate: true,
+            ...(dedupeKey ? { dedupeKey } : {}),
+          });
+          logger.info("jobs.reminder_via_template", {
+            user_id: input.userId,
+            template: reminderTemplateName,
+          });
+          return ids;
+        }
+      }
+    }
+    return reminderSender({
+      to: input.to,
+      text: input.text,
+      ...(dedupeKey ? { dedupeKey } : {}),
+    });
+  };
+
+  const recordReminderSent = async ({
+    userId,
+    commitmentId,
+    text,
+    waMessageIds,
+    traceId,
+  }: {
+    userId: string;
+    commitmentId: string;
+    text: string;
+    waMessageIds: string[];
+    traceId: string;
+  }): Promise<void> => {
+    const waMessageId = waMessageIds[0];
+    try {
+      if (!waMessageId) {
+        logger.warn("jobs.reminder_no_message_id", {
+          commitment_id: commitmentId,
+          trace_id: traceId,
+        });
+        return;
+      }
+      const { error } = await supabase.from("messages").upsert(
+        {
+          user_id: userId,
+          wa_message_id: waMessageId,
+          role: "assistant",
+          content: text,
+          model: "sahbi-job",
+          trace_id: traceId,
+        },
+        { onConflict: "wa_message_id", ignoreDuplicates: true },
+      );
+      if (error) throw new Error(error.message);
+      logger.info("jobs.reminder_sent", {
+        commitment_id: commitmentId,
+        trace_id: traceId,
+        wa_message_id: waMessageId,
+        model: "sahbi-job",
+      });
+    } catch (error) {
+      // The reminder already left: never fail the job for a log row.
+      logger.warn("jobs.reminder_record_failed", {
+        commitment_id: commitmentId,
+        trace_id: traceId,
+        wa_message_id: waMessageId ?? null,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
+  const recordRecurringSent = async ({
+    userId,
+    recurrenceId,
+    title,
+    text,
+    waMessageIds,
+    traceId,
+  }: {
+    userId: string;
+    recurrenceId: string;
+    title: string;
+    text: string;
+    waMessageIds: string[];
+    traceId: string;
+  }): Promise<void> => {
+    const waMessageId = waMessageIds[0];
+    try {
+      if (!waMessageId) {
+        logger.warn("jobs.recurring_no_message_id", {
+          recurrence_id: recurrenceId,
+          trace_id: traceId,
+        });
+        return;
+      }
+      const { error } = await supabase.from("messages").upsert(
+        {
+          user_id: userId,
+          wa_message_id: waMessageId,
+          role: "assistant",
+          content: text,
+          model: "sahbi-job",
+          trace_id: traceId,
+        },
+        { onConflict: "wa_message_id", ignoreDuplicates: true },
+      );
+      if (error) throw new Error(error.message);
+      logger.info("jobs.recurring_sent", {
+        recurrence_id: recurrenceId,
+        title,
+        trace_id: traceId,
+        wa_message_id: waMessageId,
+        model: "sahbi-job",
+      });
+    } catch (error) {
+      // The reminder already left: never fail the job for a log row.
+      logger.warn("jobs.recurring_record_failed", {
+        recurrence_id: recurrenceId,
+        trace_id: traceId,
+        wa_message_id: waMessageId ?? null,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   };
 
   const reminderExecutor = createReminderExecutor({
@@ -140,144 +324,105 @@ export async function GET(request: Request): Promise<Response> {
       return data as { id: string; user_id: string; title: string; status: string } | null;
     },
     getUserPhone: resolveUserPhone,
-    async send({ to, text }) {
-      return reminderSender({ to, text });
+    async send({ to, text, userId, dedupeKey }) {
+      return deliverReminder({ to, text, userId, ...(dedupeKey ? { dedupeKey } : {}) });
     },
-    async recordSent({ userId, commitmentId, text, waMessageIds, traceId }) {
-      const waMessageId = waMessageIds[0];
-      try {
-        if (!waMessageId) {
-          logger.warn("jobs.reminder_no_message_id", {
-            commitment_id: commitmentId,
-            trace_id: traceId,
-          });
-          return;
-        }
-        const { error } = await supabase.from("messages").upsert(
-          {
-            user_id: userId,
-            wa_message_id: waMessageId,
-            role: "assistant",
-            content: text,
-            model: "sahbi-job",
-            trace_id: traceId,
-          },
-          { onConflict: "wa_message_id", ignoreDuplicates: true },
-        );
-        if (error) throw new Error(error.message);
-        logger.info("jobs.reminder_sent", {
-          commitment_id: commitmentId,
-          trace_id: traceId,
-          wa_message_id: waMessageId,
-          model: "sahbi-job",
-        });
-      } catch (error) {
-        // The reminder already reached Meta: never fail the job for a log row.
-        logger.warn("jobs.reminder_record_failed", {
-          commitment_id: commitmentId,
-          trace_id: traceId,
-          wa_message_id: waMessageId ?? null,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    },
+    recordSent: recordReminderSent,
   });
 
+  const getRecurringTask = async (id: string) => {
+    const { data, error } = await supabase
+      .from("recurring_tasks")
+      .select("id, user_id, title, rule, timezone, status")
+      .eq("id", id)
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    if (!data) return null;
+    const row = data as {
+      id: string;
+      user_id: string;
+      title: string;
+      rule: unknown;
+      timezone?: string | null;
+      status: string;
+    };
+    let rule;
+    try {
+      rule = normalizeRecurrenceRule(row.rule);
+    } catch {
+      return null;
+    }
+    return {
+      id: row.id,
+      user_id: row.user_id,
+      title: row.title,
+      rule,
+      timezone: row.timezone || "Africa/Tunis",
+      status: row.status,
+    };
+  };
+  const enqueueNextOccurrence = async (input: {
+    recurrenceId: string;
+    userId: string;
+    phone: string;
+    runAt: string;
+    label?: string;
+  }) => {
+    await enqueueRecurringOccurrence(input);
+  };
+  const updateRecurringAfterRun = async (
+    id: string,
+    patch: { lastRunAt: string; nextRunAt: string },
+  ) => {
+    const { error } = await supabase
+      .from("recurring_tasks")
+      .update({
+        last_run_at: patch.lastRunAt,
+        next_run_at: patch.nextRunAt,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", id);
+    if (error) throw new Error(error.message);
+  };
+
   const recurringExecutor = createRecurringExecutor({
-    async getTask(id) {
+    getTask: getRecurringTask,
+    getUserPhone: resolveUserPhone,
+    enqueueNext: enqueueNextOccurrence,
+    updateAfterRun: updateRecurringAfterRun,
+    async send({ to, text, userId, dedupeKey }) {
+      return deliverReminder({ to, text, userId, ...(dedupeKey ? { dedupeKey } : {}) });
+    },
+    recordSent: recordRecurringSent,
+  });
+
+  // Simultaneous reminders for the same number leave as ONE message: one
+  // Service message instead of one per due task.
+  const reminderBatchExecutor = createReminderBatchExecutor({
+    getCommitment: async (id) => {
       const { data, error } = await supabase
-        .from("recurring_tasks")
-        .select("id, user_id, title, rule, timezone, status")
+        .from("commitments")
+        .select("id, user_id, title, status")
         .eq("id", id)
         .maybeSingle();
       if (error) throw new Error(error.message);
-      if (!data) return null;
-      const row = data as {
-        id: string;
-        user_id: string;
-        title: string;
-        rule: unknown;
-        timezone?: string | null;
-        status: string;
-      };
-      let rule;
-      try {
-        rule = normalizeRecurrenceRule(row.rule);
-      } catch {
-        return null;
-      }
-      return {
-        id: row.id,
-        user_id: row.user_id,
-        title: row.title,
-        rule,
-        timezone: row.timezone || "Africa/Tunis",
-        status: row.status,
-      };
+      return data as { id: string; user_id: string; title: string; status: string } | null;
     },
+    getRecurringTask,
     getUserPhone: resolveUserPhone,
-    async enqueueNext(input) {
-      await enqueueRecurringOccurrence(input);
+    enqueueNext: enqueueNextOccurrence,
+    updateRecurringAfterRun,
+    async send({ to, text, userId, dedupeKey }) {
+      return deliverReminder({ to, text, userId, ...(dedupeKey ? { dedupeKey } : {}) });
     },
-    async updateAfterRun(id, patch) {
-      const { error } = await supabase
-        .from("recurring_tasks")
-        .update({
-          last_run_at: patch.lastRunAt,
-          next_run_at: patch.nextRunAt,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", id);
-      if (error) throw new Error(error.message);
-    },
-    async send({ to, text }) {
-      return reminderSender({ to, text });
-    },
-    async recordSent({ userId, recurrenceId, title, text, waMessageIds, traceId }) {
-      const waMessageId = waMessageIds[0];
-      try {
-        if (!waMessageId) {
-          logger.warn("jobs.recurring_no_message_id", {
-            recurrence_id: recurrenceId,
-            trace_id: traceId,
-          });
-          return;
-        }
-        const { error } = await supabase.from("messages").upsert(
-          {
-            user_id: userId,
-            wa_message_id: waMessageId,
-            role: "assistant",
-            content: text,
-            model: "sahbi-job",
-            trace_id: traceId,
-          },
-          { onConflict: "wa_message_id", ignoreDuplicates: true },
-        );
-        if (error) throw new Error(error.message);
-        logger.info("jobs.recurring_sent", {
-          recurrence_id: recurrenceId,
-          title,
-          trace_id: traceId,
-          wa_message_id: waMessageId,
-          model: "sahbi-job",
-        });
-      } catch (error) {
-        // The reminder already reached Meta: never fail the job for a log row.
-        logger.warn("jobs.recurring_record_failed", {
-          recurrence_id: recurrenceId,
-          trace_id: traceId,
-          wa_message_id: waMessageId ?? null,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    },
+    recordCommitmentSent: recordReminderSent,
+    recordRecurringSent,
   });
 
   const backgroundExecutor = createBackgroundExecutor({
     getUserPhone: resolveUserPhone,
     async send({ to, text }) {
-      await reminderSender({ to, text });
+      await deliverReminder({ to, text });
     },
     async trimMessages(keep) {
       const result = await trimMessagesPerUser({ keep });
@@ -333,9 +478,37 @@ export async function GET(request: Request): Promise<Response> {
         }
         return backgroundExecutor.execute(job);
       },
+      async executeBatch(jobs: DueJob[]) {
+        // Grouped by phone in the store; every group is reminders only.
+        return reminderBatchExecutor.executeBatch!(jobs);
+      },
     },
     limit: 20,
   });
+
+  // Service-message quota monitoring (1000 free/month since Oct 2026). Reads
+  // Meta's `pricing` from our stored status callbacks, no extra API call.
+  const whatsappUsage = await readMonthlyServiceUsage().catch((error) => {
+    logger.warn("whatsapp.usage_read_failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return null;
+  });
+  if (whatsappUsage?.overLimit) {
+    logger.error("whatsapp.service_quota_exhausted", {
+      month: whatsappUsage.month,
+      serviceDelivered: whatsappUsage.serviceDelivered,
+      billableService: whatsappUsage.billableService,
+      limit: whatsappUsage.limit,
+    });
+  } else if (whatsappUsage?.nearLimit) {
+    logger.warn("whatsapp.service_quota_near_limit", {
+      month: whatsappUsage.month,
+      serviceDelivered: whatsappUsage.serviceDelivered,
+      remaining: whatsappUsage.remaining,
+      limit: whatsappUsage.limit,
+    });
+  }
 
   // Expired subscriptions go back to Free (a plan change is time-based).
   let plansExpired = 0;
@@ -394,6 +567,7 @@ export async function GET(request: Request): Promise<Response> {
     plansExpired,
     initiatives: initiativeSummary,
     learning,
+    whatsappUsage,
   });
   return Response.json({
     ...summary,
@@ -402,5 +576,6 @@ export async function GET(request: Request): Promise<Response> {
     plansExpired,
     initiatives: initiativeSummary,
     learning,
+    whatsappUsage,
   });
 }

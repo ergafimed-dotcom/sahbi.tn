@@ -2,8 +2,9 @@
  * Secondary messaging channels shown after WhatsApp.
  *
  * Honesty rules:
- * - Telegram is first, but automated replies need a bot + webhook on the
- *   server side, so the UI says so instead of implying one-tap automation.
+ * - Telegram is first: the official Sahbi bot answers for free (and delivers
+ *   reminders outside the 24h WhatsApp window), linked by sharing your own
+ *   contact with Telegram's verified button.
  * - Signal and Element X are open source; connecting means an invitation /
  *   contact / Matrix room, never auto-wiring a phone number.
  * - No closed enterprise tool is offered as a phone-number quick-connect.
@@ -44,11 +45,11 @@ export function getAlternativeChannels(
       id: "telegram",
       name: "Telegram",
       open_source: false,
-      description: "Le plus simple à rejoindre depuis un lien ou un QR code.",
+      description: "Le bot officiel de Sahbi, gratuit : réponses et rappels sans frais WhatsApp.",
       connection_note:
-        "Les réponses automatiques nécessitent un bot Telegram et un webhook côté serveur - un simple lien ne branche pas Sahbi.",
+        "Ouvre le bot Telegram, appuie sur Démarrer puis partage ton numéro avec le bouton vérifié : ton compte est lié et le bot répond gratuitement.",
       href: cleanUrl(urls.telegramUrl),
-      cta_label: "Ouvrir Telegram",
+      cta_label: "Ouvrir le bot Telegram",
     },
     {
       id: "signal",

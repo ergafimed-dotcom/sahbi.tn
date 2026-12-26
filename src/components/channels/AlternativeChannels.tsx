@@ -97,8 +97,8 @@ export function AlternativeChannels({
         </header>
         <div className="p-4">
           <p className="mb-3 text-xs leading-relaxed text-faint">
-            WhatsApp reste le canal principal. Telegram en premier, puis Signal et Element X
-            (open source) : chaque lien est à configurer côté serveur.
+            WhatsApp reste le canal principal. Telegram (bot gratuit Sahbi) en premier, puis
+            Signal et Element X (open source) : chaque lien est à configurer côté serveur.
           </p>
           {grid}
         </div>

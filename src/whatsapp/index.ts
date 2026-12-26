@@ -2,6 +2,7 @@
 
 export {
   chunkMetaText,
+  fitsSingleMetaMessage,
   markMetaMessageRead,
   META_STATUS_VALUES,
   parseMetaMessages,

@@ -51,7 +51,7 @@ describe("alternative channels", () => {
     const element = channels.find((channel) => channel.id === "element");
 
     expect(telegram?.connection_note.toLowerCase()).toContain("bot");
-    expect(telegram?.connection_note.toLowerCase()).toContain("webhook");
+    expect(telegram?.connection_note.toLowerCase()).toContain("gratuit");
     expect(signal?.connection_note.toLowerCase()).toContain("invitation");
     expect(element?.connection_note.toLowerCase()).toContain("matrix");
 

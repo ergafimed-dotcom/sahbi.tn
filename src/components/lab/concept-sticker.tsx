@@ -431,6 +431,8 @@ export function ConceptSticker({
   onThemeChange: (mode: PhoneMode) => void;
 }) {
   const plans = getPlans();
+  const telegramHref =
+    data.channels.find((channel) => channel.id === "telegram")?.href ?? null;
   const [offerOpen, setOfferOpen] = useState(false);
 
   return (
@@ -489,7 +491,7 @@ export function ConceptSticker({
                     {HERO_KICKER}
                   </Sticker>
                   <Sticker rot={3} className="bg-[var(--accent-2)] text-white">
-                    WhatsApp only
+                    WhatsApp + Telegram
                   </Sticker>
                 </div>
               </Reveal>
@@ -522,6 +524,17 @@ export function ConceptSticker({
                   <p className="mt-3 text-xs font-bold text-[var(--fg)]/55">
                     Une nouvelle conversation = un nouveau code CONNECT = 200 crédits offerts.
                   </p>
+                  {telegramHref ? (
+                    <a
+                      href={telegramHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="mt-4 inline-flex items-center gap-2 rounded-md border-[3px] border-[var(--fg)] bg-[var(--card)] px-5 py-3 text-sm font-black text-[var(--fg)] shadow-[3px_3px_0_0_var(--fg)] transition hover:translate-x-0.5 hover:translate-y-0.5 hover:shadow-none"
+                    >
+                      <span aria-hidden="true">✈️</span>
+                      Ouvrir le bot Sahbi sur Telegram
+                    </a>
+                  ) : null}
                   <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2">
                     <a
                       href="/compte"
@@ -718,7 +731,9 @@ export function ConceptSticker({
                 <p className="text-[10px] font-black uppercase tracking-[0.2em] text-[var(--fg)]/45">
                   Contact
                 </p>
-                <p className="mt-3 font-medium text-[var(--fg)]/70">Via WhatsApp.</p>
+                <p className="mt-3 font-medium text-[var(--fg)]/70">
+                  Via WhatsApp{telegramHref ? " ou Telegram" : ""}.
+                </p>
                 <a
                   href={data.whatsappHref ?? "#formules"}
                   target={data.whatsappHref ? "_blank" : undefined}
@@ -727,6 +742,18 @@ export function ConceptSticker({
                 >
                   Écrire sur WhatsApp
                 </a>
+                {telegramHref ? (
+                  <div>
+                    <a
+                      href={telegramHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="lab-underline mt-2 inline-block font-black text-[var(--accent)]"
+                    >
+                      Ouvrir sur Telegram
+                    </a>
+                  </div>
+                ) : null}
               </div>
             </div>
           </div>
