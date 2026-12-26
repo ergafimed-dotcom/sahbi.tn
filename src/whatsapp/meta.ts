@@ -4,6 +4,11 @@ import { Buffer } from "node:buffer";
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 import { splitMessage } from "./text-split";
+import {
+  getDefaultOutboundGuard,
+  type OutboundCategory,
+  type OutboundGuard,
+} from "./outbound-guard";
 import { stripEmDashes } from "@/lib/text/style";
 
 export const META_TEXT_LIMIT = 4096;
@@ -159,6 +164,76 @@ export function parseMetaTextMessages(payload: unknown): MetaInboundText[] {
   );
 }
 
+export const META_STATUS_VALUES = ["sent", "delivered", "read", "failed", "deleted"] as const;
+export type MetaMessageStatusValue = (typeof META_STATUS_VALUES)[number];
+
+export interface MetaMessageStatus {
+  /** Meta message id (wamid) the status refers to. */
+  messageId: string;
+  status: MetaMessageStatusValue;
+  /** E.164 recipient when Meta provided recipient_id, else null. */
+  recipientPhone: string | null;
+  occurredAt: Date;
+  errorCode: number | null;
+  errorTitle: string | null;
+  errorMessage: string | null;
+  /** The original status object for audit/debug. */
+  raw: Record<string, unknown>;
+}
+
+function numberOrNull(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return null;
+}
+
+function isMetaStatusValue(value: unknown): value is MetaMessageStatusValue {
+  return (
+    typeof value === "string" &&
+    (META_STATUS_VALUES as readonly string[]).includes(value)
+  );
+}
+
+/** Defensive extraction of Meta delivery status callbacks; never throws. */
+export function parseMetaStatuses(payload: unknown): MetaMessageStatus[] {
+  const statuses: MetaMessageStatus[] = [];
+  if (!isRecord(payload)) return statuses;
+
+  for (const entry of asArray(payload.entry)) {
+    if (!isRecord(entry)) continue;
+    for (const change of asArray(entry.changes)) {
+      if (!isRecord(change)) continue;
+      const value = change.value;
+      if (!isRecord(value)) continue;
+
+      for (const raw of asArray(value.statuses)) {
+        if (!isRecord(raw)) continue;
+        const messageId = nonEmptyString(raw.id);
+        if (!messageId || !isMetaStatusValue(raw.status)) continue;
+
+        const recipientDigits = (nonEmptyString(raw.recipient_id) ?? "").replace(/\D/g, "");
+        const errors = asArray(raw.errors).filter(isRecord);
+        const firstError = errors[0];
+        statuses.push({
+          messageId,
+          status: raw.status,
+          recipientPhone: recipientDigits.length > 0 ? `+${recipientDigits}` : null,
+          occurredAt: readTimestamp(raw),
+          errorCode: firstError ? numberOrNull(firstError.code) : null,
+          errorTitle: firstError ? nonEmptyString(firstError.title) ?? null : null,
+          errorMessage: firstError ? nonEmptyString(firstError.message) ?? null : null,
+          raw,
+        });
+      }
+    }
+  }
+
+  return statuses;
+}
+
 /** Splits on code points so an emoji is never cut in half. */
 export function chunkMetaText(text: string, limit: number = META_TEXT_LIMIT): string[] {
   if (limit <= 0) throw new Error("limit must be positive");
@@ -177,28 +252,114 @@ export interface MetaSendConfig {
   fetchImpl?: typeof fetch;
   /** Waits between two text batches; tests inject a no-op. */
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * Outbound guard override for tests. When absent, the env-backed Supabase
+   * guard is used, which blocks by default until WHATSAPP_OUTBOUND_ENABLED=true.
+   */
+  guard?: OutboundGuard;
 }
 
-async function postMeta(payload: unknown, config: MetaSendConfig): Promise<unknown> {
+interface PostMetaGuardOptions {
+  dedupeKey?: string;
+  requireCredits?: boolean;
+}
+
+function outboundCategoryForPayload(payload: unknown): OutboundCategory | null {
+  if (!isRecord(payload)) return null;
+  // Read receipts and typing indicators are status calls, not messages.
+  if (payload.status === "read" || payload.type === undefined) return null;
+  switch (payload.type) {
+    case "text":
+      return "text";
+    case "template":
+      return "template";
+    case "image":
+      return "image";
+    case "document":
+      return "document";
+    case "audio":
+      return "voice";
+    case "reaction":
+      return "reaction";
+    default:
+      return null;
+  }
+}
+
+async function settleGuard(
+  guard: OutboundGuard | null,
+  input: Parameters<OutboundGuard["settle"]>[0],
+): Promise<void> {
+  if (!guard) return;
+  try {
+    await guard.settle(input);
+  } catch {
+    // Logging the outcome must never break or duplicate a delivery.
+  }
+}
+
+async function postMeta(
+  payload: unknown,
+  config: MetaSendConfig,
+  guardOptions: PostMetaGuardOptions = {},
+): Promise<unknown> {
+  const category = outboundCategoryForPayload(payload);
+  const guard = category ? (config.guard ?? getDefaultOutboundGuard()) : null;
+  let attemptId: string | null = null;
+  if (guard && category) {
+    const to = isRecord(payload) && typeof payload.to === "string" ? payload.to : "";
+    const reservation = await guard.reserve({
+      to,
+      category,
+      ...(guardOptions.dedupeKey ? { dedupeKey: guardOptions.dedupeKey } : {}),
+      ...(guardOptions.requireCredits !== undefined
+        ? { requireCredits: guardOptions.requireCredits }
+        : {}),
+    });
+    attemptId = reservation.attemptId;
+  }
+
   const fetchImpl = config.fetchImpl ?? fetch;
   const url = `https://graph.facebook.com/${config.apiVersion}/${config.phoneNumberId}/messages`;
-  const response = await fetchImpl(url, {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${config.accessToken}`,
-      "content-type": "application/json",
-    },
-    body: JSON.stringify(payload),
-  });
+  let response: Response;
+  try {
+    response = await fetchImpl(url, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${config.accessToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(payload),
+    });
+  } catch (error) {
+    await settleGuard(guard, {
+      attemptId,
+      status: "failed",
+      reason: error instanceof Error ? error.message.slice(0, 200) : "network_error",
+    });
+    throw error;
+  }
+
   const detail = await response.text().catch(() => "");
   if (!response.ok) {
+    await settleGuard(guard, {
+      attemptId,
+      status: "failed",
+      reason: `meta_http_${response.status}`,
+    });
     throw new Error(`Meta send failed (${response.status}): ${detail.slice(0, 200)}`);
   }
+
+  let parsed: unknown = null;
   try {
-    return detail ? JSON.parse(detail) : null;
+    parsed = detail ? JSON.parse(detail) : null;
   } catch {
-    return null;
+    parsed = null;
   }
+  const messages = (parsed as { messages?: Array<{ id?: unknown }> } | null)?.messages;
+  const waMessageId = typeof messages?.[0]?.id === "string" ? messages[0].id : null;
+  await settleGuard(guard, { attemptId, status: "sent", waMessageId });
+  return parsed;
 }
 
 /**
@@ -218,6 +379,10 @@ export async function sendMetaText(
     pauseMs?: number | ((index: number) => number);
     /** Inbound Meta id: renews the typing indicator between batches. */
     messageId?: string;
+    /** Dedupe base for the outbound guard (defaults to the inbound id). */
+    dedupeKey?: string;
+    /** False skips the account/credit gate (onboarding, pairing replies). */
+    requireCredits?: boolean;
   },
   config: MetaSendConfig,
 ): Promise<string[]> {
@@ -226,6 +391,8 @@ export async function sendMetaText(
     ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const chunks = splitMessage(stripEmDashes(input.text), META_TEXT_LIMIT);
   const ids: string[] = [];
+  const dedupeBase =
+    input.dedupeKey ?? (input.messageId ? `text:${input.messageId}` : undefined);
   for (let index = 0; index < chunks.length; index += 1) {
     const chunk = chunks[index]!;
     if (chunk.length === 0) continue;
@@ -247,6 +414,12 @@ export async function sendMetaText(
         text: { body: chunk, preview_url: false },
       },
       config,
+      {
+        ...(dedupeBase ? { dedupeKey: `${dedupeBase}:${index}` } : {}),
+        ...(input.requireCredits !== undefined
+          ? { requireCredits: input.requireCredits }
+          : {}),
+      },
     );
     const messages = (result as { messages?: Array<{ id?: unknown }> } | null)?.messages;
     const id = messages?.[0]?.id;
@@ -265,16 +438,18 @@ export async function sendMetaTemplate(
     name: string;
     language: string;
     bodyParams?: string[];
+    dedupeKey?: string;
+    requireCredits?: boolean;
   },
   config: MetaSendConfig,
-): Promise<void> {
+): Promise<string[]> {
   const parameters = (input.bodyParams ?? []).slice(0, 5).map((text) => ({
     type: "text",
     text: text.slice(0, 1024),
   }));
   const components =
     parameters.length > 0 ? [{ type: "body", parameters }] : undefined;
-  await postMeta(
+  const result = await postMeta(
     {
       messaging_product: "whatsapp",
       recipient_type: "individual",
@@ -287,7 +462,14 @@ export async function sendMetaTemplate(
       },
     },
     config,
+    {
+      ...(input.dedupeKey ? { dedupeKey: input.dedupeKey } : {}),
+      ...(input.requireCredits !== undefined ? { requireCredits: input.requireCredits } : {}),
+    },
   );
+  const messages = (result as { messages?: Array<{ id?: unknown }> } | null)?.messages;
+  const id = messages?.[0]?.id;
+  return typeof id === "string" && id !== "" ? [id] : [];
 }
 
 /** Uploads media bytes and resolves with the Meta media id. */
@@ -327,7 +509,13 @@ export async function uploadMetaMedia(
 
 /** Sends an already uploaded image by media id. */
 export async function sendMetaImage(
-  input: { to: string; mediaId: string; caption?: string },
+  input: {
+    to: string;
+    mediaId: string;
+    caption?: string;
+    dedupeKey?: string;
+    requireCredits?: boolean;
+  },
   config: MetaSendConfig,
 ): Promise<void> {
   await postMeta(
@@ -342,12 +530,23 @@ export async function sendMetaImage(
       },
     },
     config,
+    {
+      ...(input.dedupeKey ? { dedupeKey: input.dedupeKey } : {}),
+      ...(input.requireCredits !== undefined ? { requireCredits: input.requireCredits } : {}),
+    },
   );
 }
 
 /** Sends a document (PDF, SVG, ZIP...) by uploaded media id. */
 export async function sendMetaDocument(
-  input: { to: string; mediaId: string; filename: string; caption?: string },
+  input: {
+    to: string;
+    mediaId: string;
+    filename: string;
+    caption?: string;
+    dedupeKey?: string;
+    requireCredits?: boolean;
+  },
   config: MetaSendConfig,
 ): Promise<void> {
   await postMeta(
@@ -363,12 +562,16 @@ export async function sendMetaDocument(
       },
     },
     config,
+    {
+      ...(input.dedupeKey ? { dedupeKey: input.dedupeKey } : {}),
+      ...(input.requireCredits !== undefined ? { requireCredits: input.requireCredits } : {}),
+    },
   );
 }
 
 /** Sends an audio message (voice reply) by uploaded media id. */
 export async function sendMetaVoice(
-  input: { to: string; mediaId: string },
+  input: { to: string; mediaId: string; dedupeKey?: string; requireCredits?: boolean },
   config: MetaSendConfig,
 ): Promise<void> {
   await postMeta(
@@ -380,12 +583,22 @@ export async function sendMetaVoice(
       audio: { id: input.mediaId },
     },
     config,
+    {
+      ...(input.dedupeKey ? { dedupeKey: input.dedupeKey } : {}),
+      ...(input.requireCredits !== undefined ? { requireCredits: input.requireCredits } : {}),
+    },
   );
 }
 
 /** Reacts to one inbound message (a lightweight "I got it" hint). */
 export async function sendMetaReaction(
-  input: { to: string; messageId: string; emoji: string },
+  input: {
+    to: string;
+    messageId: string;
+    emoji: string;
+    dedupeKey?: string;
+    requireCredits?: boolean;
+  },
   config: MetaSendConfig,
 ): Promise<void> {
   await postMeta(
@@ -397,6 +610,10 @@ export async function sendMetaReaction(
       reaction: { message_id: input.messageId, emoji: input.emoji },
     },
     config,
+    {
+      dedupeKey: input.dedupeKey ?? `reaction:${input.messageId}`,
+      ...(input.requireCredits !== undefined ? { requireCredits: input.requireCredits } : {}),
+    },
   );
 }
 

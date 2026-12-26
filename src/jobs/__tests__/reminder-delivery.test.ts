@@ -50,7 +50,8 @@ describe("reminder delivery", () => {
       templateLanguage: "ar",
       fetchImpl,
     });
-    await sender({ to: "+21628287799", text: "⏰ تذكير: قراءة كتاب" });
+    const ids = await sender({ to: "+21628287799", text: "⏰ تذكير: قراءة كتاب" });
+    expect(ids).toEqual(["wamid.1"]);
 
     expect(calls).toHaveLength(2);
     expect(calls[0]?.body.type).toBe("text");
@@ -68,6 +69,15 @@ describe("reminder delivery", () => {
         ],
       },
     });
+  });
+
+  it("returns the Meta message id for a free-text reminder", async () => {
+    const fetchImpl: typeof fetch = async () =>
+      response(200, { messages: [{ id: "wamid.text" }] });
+    const sender = createReminderSender({ ...baseConfig, fetchImpl });
+    await expect(
+      sender({ to: "+21628287799", text: "⏰ تذكير: قراءة كتاب" }),
+    ).resolves.toEqual(["wamid.text"]);
   });
 
   it("keeps failing when no template is configured", async () => {

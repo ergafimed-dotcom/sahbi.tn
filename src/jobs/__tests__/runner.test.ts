@@ -51,6 +51,31 @@ describe("runDueJobs", () => {
     expect(retried).toEqual([]);
   });
 
+  it("passes the executor result (trace id, Meta message id) to markDone", async () => {
+    const results: unknown[] = [];
+    const store: JobStore = {
+      async claimDue() {
+        return [job("a")];
+      },
+      async markDone(_id, result) {
+        results.push(result);
+      },
+      async markFailed() {},
+    };
+
+    await runDueJobs({
+      store,
+      now: new Date("2026-12-09T10:00:00Z"),
+      executor: {
+        async execute() {
+          return { traceId: "trace-1", waMessageId: "wamid.9" };
+        },
+      },
+    });
+
+    expect(results).toEqual([{ traceId: "trace-1", waMessageId: "wamid.9" }]);
+  });
+
   it("reschedules a transient failure instead of dropping the reminder", async () => {
     const { store, failed, retried } = createStore([job("r", 1)]);
     const summary = await runDueJobs({

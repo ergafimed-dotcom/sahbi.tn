@@ -57,11 +57,32 @@ export function createSupabaseJobStore(): JobStore {
       return claimed;
     },
 
-    async markDone(id) {
-      const { error } = await getSupabaseAdmin()
-        .from("scheduled_jobs")
-        .update({ status: "done", last_error: null, updated_at: new Date().toISOString() })
-        .eq("id", id);
+    async markDone(id, result) {
+      const supabase = getSupabaseAdmin();
+      const patch: Record<string, unknown> = {
+        status: "done",
+        last_error: null,
+        updated_at: new Date().toISOString(),
+      };
+      if (result?.traceId) patch.last_trace_id = result.traceId;
+      if (result?.waMessageId) {
+        // The payload stays the input record; adding the Meta id makes the
+        // sent message joinable with `messages.wa_message_id` and statuses.
+        const { data: row, error: readError } = await supabase
+          .from("scheduled_jobs")
+          .select("payload")
+          .eq("id", id)
+          .maybeSingle();
+        if (readError) throw new Error(readError.message);
+        const payload =
+          typeof row?.payload === "object" &&
+          row.payload !== null &&
+          !Array.isArray(row.payload)
+            ? (row.payload as Record<string, unknown>)
+            : {};
+        patch.payload = { ...payload, wa_message_id: result.waMessageId };
+      }
+      const { error } = await supabase.from("scheduled_jobs").update(patch).eq("id", id);
       if (error) throw new Error(error.message);
     },
 

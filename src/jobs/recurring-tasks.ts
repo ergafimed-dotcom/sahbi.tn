@@ -21,7 +21,7 @@ import {
   prepareRuleForCreation,
   type RecurrenceRule,
 } from "./recurrence";
-import type { DueJob, JobExecutor } from "./runner";
+import { jobTraceId, type DueJob, type JobExecutionResult, type JobExecutor } from "./runner";
 
 export interface RecurringTask {
   id: string;
@@ -261,6 +261,17 @@ export interface RecurringTaskState {
   next_run_at?: string | null;
 }
 
+export interface RecurringSentRecord {
+  userId: string;
+  recurrenceId: string;
+  title: string;
+  phone: string;
+  text: string;
+  /** Meta ids of the chunks the sender accepted (usually one). */
+  waMessageIds: string[];
+  traceId: string;
+}
+
 export interface RecurringContext {
   getTask(id: string): Promise<RecurringTaskState | null>;
   getUserPhone(userId: string): Promise<string | null>;
@@ -272,7 +283,9 @@ export interface RecurringContext {
     label?: string;
   }): Promise<void>;
   updateAfterRun?(id: string, patch: { lastRunAt: string; nextRunAt: string }): Promise<void>;
-  send(input: { to: string; text: string; title: string }): Promise<void>;
+  send(input: { to: string; text: string; title: string }): Promise<string[] | void>;
+  /** Best-effort persistence of the sent reminder (never blocks delivery). */
+  recordSent?(input: RecurringSentRecord): Promise<void>;
   now?: () => Date;
 }
 
@@ -286,7 +299,7 @@ export function recurrenceReminderText(task: { title: string; rule: RecurrenceRu
 
 export function createRecurringExecutor(context: RecurringContext): JobExecutor {
   return {
-    async execute(job: DueJob) {
+    async execute(job: DueJob): Promise<JobExecutionResult> {
       if (job.kind !== "recurring_reminder") {
         throw new Error(`Unsupported job kind: ${job.kind}`);
       }
@@ -294,8 +307,9 @@ export function createRecurringExecutor(context: RecurringContext): JobExecutor 
         typeof job.payload.recurrence_id === "string" ? job.payload.recurrence_id : "";
       if (!recurrenceId) throw new Error("Missing recurrence_id in job payload.");
 
+      const traceId = jobTraceId(job);
       const task = await context.getTask(recurrenceId);
-      if (!task || task.status !== "active") return;
+      if (!task || task.status !== "active") return { traceId };
 
       const phone =
         (typeof job.payload.phone === "string" && job.payload.phone) ||
@@ -325,11 +339,36 @@ export function createRecurringExecutor(context: RecurringContext): JobExecutor 
       });
 
       const label = typeof job.payload.label === "string" ? job.payload.label : undefined;
-      await context.send({
+      const text = recurrenceReminderText(task, label);
+      const sent = await context.send({
         to: phone,
         title: task.title,
-        text: recurrenceReminderText(task, label),
+        text,
       });
+      const waMessageIds = Array.isArray(sent)
+        ? sent.filter((id): id is string => typeof id === "string" && id.length > 0)
+        : [];
+
+      if (context.recordSent) {
+        // The message reached Meta already: a logging failure must never
+        // throw and make the job look failed (which would resend it).
+        await context
+          .recordSent({
+            userId: task.user_id,
+            recurrenceId: task.id,
+            title: task.title,
+            phone,
+            text,
+            waMessageIds,
+            traceId,
+          })
+          .catch(() => {});
+      }
+
+      return {
+        traceId,
+        ...(waMessageIds[0] ? { waMessageId: waMessageIds[0] } : {}),
+      };
     },
   };
 }

@@ -6,6 +6,7 @@ import {
   formatReminderTime,
   missingClockHint,
   parseReminderRequest,
+  wantsWakeAlarm,
 } from "@/whatsapp/reminders";
 
 // Fixed instant, independent of the machine running the tests: 14:00 in
@@ -75,6 +76,51 @@ describe("parseReminderRequest", () => {
   it("ignores ordinary chat", () => {
     expect(parseReminderRequest("شبيك تحكي وحدك؟", NOW)).toBeNull();
     expect(parseReminderRequest("اما كود؟", NOW)).toBeNull();
+  });
+
+  it("understands French wake-up and alarm wording", () => {
+    const wake = parseReminderRequest("réveille-moi demain à 7h", NOW);
+    expect(wake?.dueAt).toEqual(
+      zonedTimeToUtc({ year: 2026, month: 12, day: 11, hour: 7, minute: 0 }),
+    );
+    expect(wake?.title).toBe(DEFAULT_REMINDER_TITLE);
+
+    const noun = parseReminderRequest("réveil à 7h", NOW);
+    expect(noun?.dueAt).toEqual(
+      zonedTimeToUtc({ year: 2026, month: 12, day: 11, hour: 7, minute: 0 }),
+    );
+    expect(noun?.title).toBe(DEFAULT_REMINDER_TITLE);
+
+    const alarm = parseReminderRequest("alarme à 6h30", NOW);
+    expect(alarm?.dueAt).toEqual(
+      zonedTimeToUtc({ year: 2026, month: 12, day: 11, hour: 6, minute: 30 }),
+    );
+  });
+
+  it("understands the Arabic alarm word only with a time", () => {
+    const parsed = parseReminderRequest("منبه الساعة 7", NOW);
+    expect(parsed?.dueAt).toEqual(
+      zonedTimeToUtc({ year: 2026, month: 12, day: 11, hour: 7, minute: 0 }),
+    );
+    expect(parsed?.title).toBe(DEFAULT_REMINDER_TITLE);
+
+    // Chat about an alarm clock is not a reminder request.
+    expect(parseReminderRequest("عندي منبه جديد", NOW)).toBeNull();
+    expect(parseReminderRequest("j'ai cassé mon réveil", NOW)).toBeNull();
+
+    // Imperative wake-up with no time still asks for the time.
+    const noTime = parseReminderRequest("réveille-moi", NOW);
+    expect(noTime).not.toBeNull();
+    expect(noTime?.dueAt).toBeNull();
+  });
+
+  it("flags wake-up/alarm wording so the reply can clarify it is a WhatsApp message", () => {
+    expect(wantsWakeAlarm("réveille-moi demain à 7h")).toBe(true);
+    expect(wantsWakeAlarm("réveil à 7h")).toBe(true);
+    expect(wantsWakeAlarm("alarme à 6h")).toBe(true);
+    expect(wantsWakeAlarm("منبه الساعة 7")).toBe(true);
+    expect(wantsWakeAlarm("rappel dans 2 heures")).toBe(false);
+    expect(wantsWakeAlarm("فكرني بعد 5 دقائق")).toBe(false);
   });
 });
 

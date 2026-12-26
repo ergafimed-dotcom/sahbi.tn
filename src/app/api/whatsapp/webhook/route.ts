@@ -146,6 +146,7 @@ import {
   parsePageEditRequest,
   parseRecurrenceRequest,
   parseReminderRequest,
+  wantsWakeAlarm,
   parseWebRequest,
   sendMetaDocument,
   sendMetaImage,
@@ -495,7 +496,74 @@ export async function POST(request: Request): Promise<Response> {
             .maybeSingle();
           if (mine?.referral_code) myCode = formatUnifiedCode(mine.referral_code) ?? mine.referral_code;
         }
-        return `✅ Accepté ! Ton compte Sahbi est lié à ton code d'invit. Ton code à toi : ${myCode}. Ab3athouli message bech nabdaou 😎`;
+
+        // --- Generate 4 invitation codes for the new account ---
+        interface InvCode { code: string; status: string }
+        let invitationCodes: InvCode[] = [];
+        let codesStatus = "ready";
+        try {
+          const { data: genResult, error: genError } = await admin.rpc("generate_invitation_codes", {
+            p_account_id: myAccountId,
+          });
+          if (genError) {
+            logger.warn("whatsapp.invitation_codes_gen_failed", { error: genError.message });
+          } else {
+            invitationCodes = typeof genResult === "object" && genResult !== null ? (genResult.codes as InvCode[]) : [];
+            codesStatus = genResult?.status ?? "ready";
+          }
+        } catch (e) {
+          logger.warn("whatsapp.invitation_codes_gen_exception", { error: (e instanceof Error ? e.message : String(e)) });
+        }
+        // Ensure invitationCodes is always an array
+        if (!invitationCodes) invitationCodes = [];
+
+        // --- Get user name from profile or WhatsApp ---
+        let userName = "";
+        try {
+          // Check if name already exists in Supabase memory/service
+          const memory = createSupabaseMemoryService();
+          const user = await memory.accounts.getOrCreateByPhone(phone);
+          // Try to get stored name
+          const storedPrefs = await memory.preferences.list(user.id);
+          const storedName = storedPrefs.find((pref) => pref.key === "profile:name");
+          if (storedName && storedName.value) {
+            userName = storedName.value;
+          } else {
+            // Try to get name from WhatsApp profile (inbound payload)
+            // The phone number should already be linked, check account_identities
+            const { data: ident } = await admin
+              .from("account_identities")
+              .select("platform_user_id")
+              .eq("phone", phone)
+              .maybeSingle();
+            // We'll also check if the user provided a name in a previous message
+            // For now, we'll keep it empty and let the bot ask
+            if (!userName) {
+              // Store the fact we need to ask for name later
+              // We'll use a simple approach: mark that we need to ask
+              await admin
+                .from("account_identities")
+                .update({ platform_user_id: phone }) // just ensuring it's set
+                .eq("phone", phone);
+            }
+          }
+        } catch (e) {
+          logger.warn("whatsapp.user_name_lookup_failed", { error: (e instanceof Error ? e.message : String(e)) });
+        }
+
+        // --- Build the new compact welcome message ---
+        let welcomeMessage;
+        // Use non-null assertion since invitationCodes is guaranteed to be an array after the guard check
+        const codes = invitationCodes!.length > 0 ? invitationCodes!.filter((c: any) => c && c.code) : [];
+        if (userName) {
+          // Normalize the name (remove extra spaces, capitalize first letter)
+          const normalizedName = userName.trim().replace(/\s+/g, " ").trim();
+          welcomeMessage = `✅ Code accepté ! Marhba bik fi Sahbi.\nAslema ya ${normalizedName} ! 👋\n\nHédhom 4 codes d'invitation tab3athhom l's7abek w 3ayeltek :\n1. ${codes[0]?.code ?? "CODE_1"}\n2. ${codes[1]?.code ?? "CODE_2"}\n3. ${codes[2]?.code ?? "CODE_3"}\n4. ${codes[3]?.code ?? "CODE_4"}`;
+        } else {
+          welcomeMessage = `✅ Code accepté ! Marhba bik, ena esmi Sahbi wenti chno esmek ?👋\nHédhom 4 codes d'invitation tab3athhom l's7abek w a7bebek :\n1. ${codes[0]?.code ?? "CODE_1"}\n2. ${codes[1]?.code ?? "CODE_2"}\n3. ${codes[2]?.code ?? "CODE_3"}\n4. ${codes[3]?.code ?? "CODE_4"}`;
+        }
+
+        return welcomeMessage;
       },
     },
     quotedText: async (messageId) => {
@@ -668,6 +736,18 @@ export async function POST(request: Request): Promise<Response> {
       // gates below (null when the account layer is unavailable).
       const account = await accountContext(phone);
       const botConfig = await getBotConfig();
+
+      // Stored display name (saved when the person answered the name prompt).
+      // A lookup failure must never block the reply.
+      let userName = "";
+      try {
+        const memory = createSupabaseMemoryService();
+        const user = await memory.accounts.getOrCreateByPhone(phone);
+        const prefs = await memory.preferences.list(user.id);
+        userName = prefs.find((pref) => pref.key === "profile:name")?.value ?? "";
+      } catch {
+        userName = "";
+      }
 
       // The database is the only memory: the inbound message was recorded by
       // the webhook core and the sender records the outbound one with its
@@ -912,6 +992,28 @@ export async function POST(request: Request): Promise<Response> {
         );
       }
 
+      // Name response handling: if the bot previously asked for the name
+      // and the user replied, store it in Supabase.
+      if (!userName) {
+        const namePattern = /^\s*([أ-ي]{2,}\s*)+[!?.]?\s*$/i;
+        if (namePattern.test(text)) {
+          const extractedName = text.trim().replace(namePattern, "$1").trim();
+          if (extractedName.length >= 2 && extractedName.length <= 30) {
+            try {
+              const memory = createSupabaseMemoryService();
+              const user = await memory.accounts.getOrCreateByPhone(phone);
+              await memory.preferences.set(user.id, "profile:name", extractedName);
+              userName = extractedName;
+              return finish(
+                `✅ Saved name: "Netcharfou ya ${extractedName} ! Kifech najem n3awnek lyoum ?"`,
+              );
+            } catch (e) {
+              logger.warn("whatsapp.name_save_failed", { error: (e instanceof Error ? e.message : String(e)) });
+            }
+          }
+        }
+      }
+
       // Recurring reminders and routines ("فكرني كل يوم الساعة 10",
       // "ذكرني كل 3 أيام...", "نبهني وقت الصلاة"): resolved deterministically
       // before the one-off parser so they never collapse into a single job.
@@ -967,16 +1069,21 @@ export async function POST(request: Request): Promise<Response> {
       // durable reminder job. No model call, so it cannot deny the feature.
       const reminder = parseReminderRequest(text);
       if (reminder) {
+        // Wake-up/alarm wording ("réveil", "alarme", "منبّه"): Sahbi has no
+        // device alarm to ring, only a WhatsApp message; say so up front.
+        const wakeNote = wantsWakeAlarm(text)
+          ? "\nملاحظة: التذكير يوصلك رسالة واتساب، موش رنين منبّه."
+          : "";
         if (!reminder.dueAt) {
           const day = missingClockHint(text);
           if (day) {
             const label = day === "tomorrow" ? "غدوة" : "اليوم";
             return finish(
-              `باهي، ${label} الساعة قداش بالضبط؟ قولي مثلاً: فكرني ${label} الساعة 9 😎`,
+              `باهي، ${label} الساعة قداش بالضبط؟ قولي مثلاً: فكرني ${label} الساعة 9 😎${wakeNote}`,
             );
           }
           return finish(
-            "باهي، وقتاش تحب نذكرك؟ قولي مثلاً: فكرني بعد 10 دقائق، ولا غدوة الساعة 9 (بتوقيت تونس) 😎",
+            `باهي، وقتاش تحب نذكرك؟ قولي مثلاً: فكرني بعد 10 دقائق، ولا غدوة الساعة 9 (بتوقيت تونس) 😎${wakeNote}`,
           );
         }
         const created = await createTaskWithReminder({
@@ -995,7 +1102,7 @@ export async function POST(request: Request): Promise<Response> {
         const subject =
           reminder.title === DEFAULT_REMINDER_TITLE ? "" : `: ${reminder.title}`;
         return finish(
-          `✅ باهي، باش نفكرك ${formatReminderTime(reminder.dueAt)} بتوقيت تونس${subject} 😎`,
+          `✅ باهي، باش نفكرك ${formatReminderTime(reminder.dueAt)} بتوقيت تونس${subject} 😎${wakeNote}`,
         );
       }
 
@@ -2111,6 +2218,42 @@ export async function POST(request: Request): Promise<Response> {
           before.getTime() > now ? `قبل 3 أيام من ${meta?.due_date}` : "بعد شوية"
         }. اكتب: نعم تذكير`;
       },
+    },
+    // Meta delivery callbacks (sent/delivered/read/failed): stored by wamid so
+    // a reminder accepted by Meta but not delivered is visible and auditable.
+    recordStatuses: async (statuses) => {
+      const rows = statuses.map((status) => ({
+        wa_message_id: status.messageId,
+        status: status.status,
+        recipient_phone: status.recipientPhone,
+        error_code: status.errorCode,
+        error_title: status.errorTitle,
+        error_message: status.errorMessage,
+        occurred_at: status.occurredAt.toISOString(),
+        raw: status.raw,
+      }));
+      const { error } = await getSupabaseAdmin()
+        .from("whatsapp_message_statuses")
+        .upsert(rows, { onConflict: "wa_message_id,status" });
+      if (error) throw new Error(error.message);
+      const failed = statuses.filter((status) => status.status === "failed");
+      if (failed.length > 0) {
+        logger.warn("whatsapp.delivery_failed", {
+          count: failed.length,
+          statuses: failed.map((status) => ({
+            wa_message_id: status.messageId,
+            code: status.errorCode,
+            error: status.errorMessage ?? status.errorTitle,
+          })),
+        });
+      }
+      logger.info("whatsapp.statuses_recorded", {
+        count: statuses.length,
+        by_status: statuses.reduce<Record<string, number>>((counts, status) => {
+          counts[status.status] = (counts[status.status] ?? 0) + 1;
+          return counts;
+        }, {}),
+      });
     },
     // Emotional reaction hints are on by default; SAHBI_REACTIONS=off
     // disables them without touching the code.

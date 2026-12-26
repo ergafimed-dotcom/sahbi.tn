@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { createReminderExecutor, type ReminderContext } from "@/jobs/reminder-executor";
+import {
+  createReminderExecutor,
+  type ReminderContext,
+  type ReminderSentRecord,
+} from "@/jobs/reminder-executor";
 import type { DueJob } from "@/jobs/runner";
 
 const job: DueJob = {
@@ -32,6 +36,47 @@ describe("reminder executor", () => {
     const { context, sent } = createContext();
     await createReminderExecutor(context).execute(job);
     expect(sent).toEqual([{ to: "+21628287799", text: "⏰ تذكير: Call Sami" }]);
+  });
+
+  it("returns the Meta message id and records the sent reminder", async () => {
+    const recorded: ReminderSentRecord[] = [];
+    const { context } = createContext({
+      async send() {
+        return ["wamid.42"];
+      },
+      async recordSent(record) {
+        recorded.push(record);
+      },
+    });
+    const result = await createReminderExecutor(context).execute({
+      ...job,
+      payload: { commitment_id: "c1", trace_id: "trace-7" },
+    });
+    expect(result).toMatchObject({ traceId: "trace-7", waMessageId: "wamid.42" });
+    expect(recorded).toEqual([
+      {
+        userId: "u1",
+        commitmentId: "c1",
+        phone: "+21628287799",
+        text: "⏰ تذكير: Call Sami",
+        waMessageIds: ["wamid.42"],
+        traceId: "trace-7",
+      },
+    ]);
+  });
+
+  it("never fails the job when recording the sent reminder fails", async () => {
+    const { context } = createContext({
+      async send() {
+        return ["wamid.42"];
+      },
+      async recordSent() {
+        throw new Error("db down");
+      },
+    });
+    await expect(createReminderExecutor(context).execute(job)).resolves.toMatchObject({
+      waMessageId: "wamid.42",
+    });
   });
 
   it("does nothing when the task is completed", async () => {

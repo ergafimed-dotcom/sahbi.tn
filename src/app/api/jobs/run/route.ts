@@ -141,7 +141,45 @@ export async function GET(request: Request): Promise<Response> {
     },
     getUserPhone: resolveUserPhone,
     async send({ to, text }) {
-      await reminderSender({ to, text });
+      return reminderSender({ to, text });
+    },
+    async recordSent({ userId, commitmentId, text, waMessageIds, traceId }) {
+      const waMessageId = waMessageIds[0];
+      try {
+        if (!waMessageId) {
+          logger.warn("jobs.reminder_no_message_id", {
+            commitment_id: commitmentId,
+            trace_id: traceId,
+          });
+          return;
+        }
+        const { error } = await supabase.from("messages").upsert(
+          {
+            user_id: userId,
+            wa_message_id: waMessageId,
+            role: "assistant",
+            content: text,
+            model: "sahbi-job",
+            trace_id: traceId,
+          },
+          { onConflict: "wa_message_id", ignoreDuplicates: true },
+        );
+        if (error) throw new Error(error.message);
+        logger.info("jobs.reminder_sent", {
+          commitment_id: commitmentId,
+          trace_id: traceId,
+          wa_message_id: waMessageId,
+          model: "sahbi-job",
+        });
+      } catch (error) {
+        // The reminder already reached Meta: never fail the job for a log row.
+        logger.warn("jobs.reminder_record_failed", {
+          commitment_id: commitmentId,
+          trace_id: traceId,
+          wa_message_id: waMessageId ?? null,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
     },
   });
 
@@ -193,7 +231,46 @@ export async function GET(request: Request): Promise<Response> {
       if (error) throw new Error(error.message);
     },
     async send({ to, text }) {
-      await reminderSender({ to, text });
+      return reminderSender({ to, text });
+    },
+    async recordSent({ userId, recurrenceId, title, text, waMessageIds, traceId }) {
+      const waMessageId = waMessageIds[0];
+      try {
+        if (!waMessageId) {
+          logger.warn("jobs.recurring_no_message_id", {
+            recurrence_id: recurrenceId,
+            trace_id: traceId,
+          });
+          return;
+        }
+        const { error } = await supabase.from("messages").upsert(
+          {
+            user_id: userId,
+            wa_message_id: waMessageId,
+            role: "assistant",
+            content: text,
+            model: "sahbi-job",
+            trace_id: traceId,
+          },
+          { onConflict: "wa_message_id", ignoreDuplicates: true },
+        );
+        if (error) throw new Error(error.message);
+        logger.info("jobs.recurring_sent", {
+          recurrence_id: recurrenceId,
+          title,
+          trace_id: traceId,
+          wa_message_id: waMessageId,
+          model: "sahbi-job",
+        });
+      } catch (error) {
+        // The reminder already reached Meta: never fail the job for a log row.
+        logger.warn("jobs.recurring_record_failed", {
+          recurrence_id: recurrenceId,
+          trace_id: traceId,
+          wa_message_id: waMessageId ?? null,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
     },
   });
 

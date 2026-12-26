@@ -1,7 +1,21 @@
 /** Durable jobs: reminder-style scheduled work executed by a protected tick. */
 
-export { runDueJobs, type DueJob, type JobExecutor, type JobRunSummary, type JobStore } from "./runner";
-export { createReminderExecutor, type ReminderCommitment, type ReminderContext } from "./reminder-executor";
+export {
+  jobTraceId,
+  runDueJobs,
+  type DueJob,
+  type JobExecutionResult,
+  type JobExecutor,
+  type JobRunSummary,
+  type JobStore,
+} from "./runner";
+export {
+  createReminderExecutor,
+  reminderMessageText,
+  type ReminderCommitment,
+  type ReminderContext,
+  type ReminderSentRecord,
+} from "./reminder-executor";
 export {
   createBackgroundExecutor,
   enqueueBackgroundTask,
@@ -46,6 +60,7 @@ export {
   type CreateRecurringTaskInput,
   type CreatedRecurringTask,
   type RecurringContext,
+  type RecurringSentRecord,
   type RecurringTask,
 } from "./recurring-tasks";
 export {

@@ -4,6 +4,7 @@ import {
   createRecurringExecutor,
   recurrenceReminderText,
   type RecurringContext,
+  type RecurringSentRecord,
   type RecurringTaskState,
 } from "@/jobs/recurring-tasks";
 import type { DueJob } from "@/jobs/runner";
@@ -68,6 +69,34 @@ describe("recurring executor", () => {
       { to: "+21628287799", text: "⏰ تذكير: قراءة كتاب", title: "قراءة كتاب" },
     ]);
     expect(updated).toEqual([{ id: "r1", nextRunAt: "2026-12-12T09:00:00.000Z" }]);
+  });
+
+  it("returns the Meta message id and records the sent routine reminder", async () => {
+    const recorded: RecurringSentRecord[] = [];
+    const { context } = createContext({
+      async send() {
+        return ["wamid.routine"];
+      },
+      async recordSent(record) {
+        recorded.push(record);
+      },
+    });
+    const result = await createRecurringExecutor(context).execute({
+      ...job,
+      payload: { recurrence_id: "r1", phone: "+21628287799", trace_id: "trace-r" },
+    });
+    expect(result).toMatchObject({ traceId: "trace-r", waMessageId: "wamid.routine" });
+    expect(recorded).toEqual([
+      {
+        userId: "u1",
+        recurrenceId: "r1",
+        title: "قراءة كتاب",
+        phone: "+21628287799",
+        text: "⏰ تذكير: قراءة كتاب",
+        waMessageIds: ["wamid.routine"],
+        traceId: "trace-r",
+      },
+    ]);
   });
 
   it("skips cancelled or paused routines without sending", async () => {

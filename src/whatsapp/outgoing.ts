@@ -29,6 +29,8 @@ export interface OutgoingBatchSendInput {
   text: string;
   pauseMs: (index: number) => number;
   messageId?: string;
+  dedupeKey?: string;
+  requireCredits?: boolean;
 }
 
 export interface OutgoingTextDeps {
@@ -53,6 +55,10 @@ export interface SendOutgoingTextInput {
   messageId?: string;
   /** Links published during this request: never HEAD-checked right after. */
   exemptLinks?: readonly string[];
+  /** Outbound guard dedupe base for this reply. */
+  dedupeKey?: string;
+  /** False skips the account/credit gate (onboarding, pairing replies). */
+  requireCredits?: boolean;
 }
 
 const EMPTY_CHECK: OutgoingLinkCheck = { text: "", broken: [], replaced: [] };
@@ -114,6 +120,10 @@ export function createOutgoingTextSender(deps: OutgoingTextDeps) {
       text: finalText,
       pauseMs: chunkPauseMs,
       ...(input.messageId ? { messageId: input.messageId } : {}),
+      ...(input.dedupeKey ? { dedupeKey: input.dedupeKey } : {}),
+      ...(input.requireCredits !== undefined
+        ? { requireCredits: input.requireCredits }
+        : {}),
     });
     await deps.onSent?.({ ids, text: finalText });
     return { ids, text: finalText };

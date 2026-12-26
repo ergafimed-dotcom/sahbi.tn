@@ -6,9 +6,11 @@ import {
   chunkMetaText,
   markMetaMessageRead,
   parseMetaMessages,
+  parseMetaStatuses,
   parseMetaTextMessages,
   sendMetaImage,
   sendMetaReaction,
+  sendMetaTemplate,
   sendMetaText,
   sendMetaTypingIndicator,
   uploadMetaMedia,
@@ -423,5 +425,108 @@ describe("Meta sending", () => {
         { accessToken: "t", phoneNumberId: "123", apiVersion: "v21.0", fetchImpl: fetchImpl as unknown as typeof fetch },
       ),
     ).rejects.toThrow(/400/);
+  });
+
+  it("returns the Meta message id when sending a template", async () => {
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ messages: [{ id: "wamid.tpl" }] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    const ids = await sendMetaTemplate(
+      {
+        to: "+21628287799",
+        name: "sahbi_reminder",
+        language: "ar",
+        bodyParams: ["⏰ تذكير: قراءة كتاب"],
+      },
+      {
+        accessToken: "t",
+        phoneNumberId: "123",
+        apiVersion: "v21.0",
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      },
+    );
+    expect(ids).toEqual(["wamid.tpl"]);
+  });
+});
+
+describe("Meta delivery statuses", () => {
+  it("extracts sent/delivered/read/failed callbacks by wamid", () => {
+    const statuses = parseMetaStatuses({
+      entry: [
+        {
+          changes: [
+            {
+              value: {
+                statuses: [
+                  {
+                    id: "wamid.1",
+                    status: "delivered",
+                    timestamp: "1790000000",
+                    recipient_id: "21628287799",
+                  },
+                  {
+                    id: "wamid.2",
+                    status: "failed",
+                    timestamp: "1790000001",
+                    recipient_id: "21628287799",
+                    errors: [
+                      {
+                        code: 131047,
+                        title: "Re-engagement message",
+                        message: "More than 24 hours have passed",
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(statuses).toHaveLength(2);
+    expect(statuses[0]).toMatchObject({
+      messageId: "wamid.1",
+      status: "delivered",
+      recipientPhone: "+21628287799",
+      occurredAt: new Date(1_790_000_000_000),
+      errorCode: null,
+    });
+    expect(statuses[1]).toMatchObject({
+      messageId: "wamid.2",
+      status: "failed",
+      errorCode: 131047,
+      errorTitle: "Re-engagement message",
+      errorMessage: "More than 24 hours have passed",
+    });
+  });
+
+  it("ignores malformed payloads and unknown statuses without throwing", () => {
+    expect(parseMetaStatuses(null)).toEqual([]);
+    expect(parseMetaStatuses({ entry: "nope" })).toEqual([]);
+    expect(
+      parseMetaStatuses({
+        entry: [
+          {
+            changes: [
+              {
+                value: {
+                  statuses: [
+                    { id: "wamid.1", status: "unknown-status" },
+                    { status: "read" },
+                    {},
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      }),
+    ).toEqual([]);
   });
 });

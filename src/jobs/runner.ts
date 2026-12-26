@@ -1,5 +1,7 @@
 /** Durable job loop: claim due jobs, execute, mark done/failed. */
 
+import { newTraceId } from "@/lib/contracts/trace";
+
 export interface DueJob {
   id: string;
   kind: string;
@@ -9,17 +11,32 @@ export interface DueJob {
   runAt?: string;
 }
 
+/** Outcome metadata an executor can return for the job row. */
+export interface JobExecutionResult {
+  /** Trace id of this execution, stored in scheduled_jobs.last_trace_id. */
+  traceId?: string;
+  /** Primary Meta message id the job sent, stored in the job payload. */
+  waMessageId?: string;
+}
+
 export interface JobStore {
   /** Atomically claims pending jobs whose run_at is due. */
   claimDue(nowIso: string, limit: number): Promise<DueJob[]>;
-  markDone(id: string): Promise<void>;
+  markDone(id: string, result?: JobExecutionResult): Promise<void>;
   markFailed(id: string, error: string): Promise<void>;
   /** Puts a failed job back in the queue for a later attempt. */
   reschedule?(id: string, error: string, runAt: string): Promise<void>;
 }
 
 export interface JobExecutor {
-  execute(job: DueJob): Promise<void>;
+  execute(job: DueJob): Promise<JobExecutionResult | void>;
+}
+
+/** Trace id of a job execution: payload trace when present, else a fresh id. */
+export function jobTraceId(job: DueJob): string {
+  const fromPayload =
+    typeof job.payload.trace_id === "string" ? job.payload.trace_id.trim() : "";
+  return fromPayload.length > 0 ? fromPayload : newTraceId();
 }
 
 export interface JobRunSummary {
@@ -54,8 +71,8 @@ export async function runDueJobs(input: {
   let retried = 0;
   for (const job of due) {
     try {
-      await input.executor.execute(job);
-      await input.store.markDone(job.id);
+      const result = await input.executor.execute(job);
+      await input.store.markDone(job.id, result ?? undefined);
       done += 1;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

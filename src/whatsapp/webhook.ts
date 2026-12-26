@@ -17,8 +17,10 @@ import {
 } from "./media-notice";
 import {
   parseMetaMessages,
+  parseMetaStatuses,
   verifyMetaSignature,
   type MetaInboundMessage,
+  type MetaMessageStatus,
 } from "./meta";
 import { readBeforeTypingMs } from "./rhythm";
 import { DELIVERY_FAILURE_REPLIES, pickVariant } from "@/lib/reply-variants";
@@ -212,6 +214,11 @@ export interface WebhookDeps {
     messageId: string;
   }): Promise<string | null>;
   media?: MediaPipeline;
+  /**
+   * Best-effort persistence of Meta delivery status callbacks (sent,
+   * delivered, read, failed) keyed by the outbound message id.
+   */
+  recordStatuses?(statuses: MetaMessageStatus[]): Promise<void>;
   logger?: WebhookLogger;
   /** Injectable timers for the typing-indicator renewal (tests). */
   timers?: WebhookTimers;
@@ -933,7 +940,15 @@ export async function handleMetaWebhook(
     }
   }
 
+  const statuses = parseMetaStatuses(payload);
+
   const work = (async () => {
+    if (statuses.length > 0 && deps.recordStatuses) {
+      await bestEffort(
+        () => deps.recordStatuses!(statuses),
+        "whatsapp.status_record_failed",
+      );
+    }
     const messages = parseMetaMessages(payload);
     for (let index = 0; index < messages.length; index += 1) {
       await processMessage(messages[index]!, index < messages.length - 1);

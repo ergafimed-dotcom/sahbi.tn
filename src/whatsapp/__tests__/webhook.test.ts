@@ -228,6 +228,87 @@ describe("Meta webhook core", () => {
     expect(finished).toEqual([{ id: "wa:wamid.1", status: "done" }]);
   });
 
+  it("records Meta delivery status callbacks by wamid without replying", async () => {
+    const recorded: Array<Array<{ messageId: string; status: string; code: number | null }>> = [];
+    const { deps, brainCalls, sent } = createDeps({
+      recordStatuses: async (statuses) => {
+        recorded.push(
+          statuses.map((status) => ({
+            messageId: status.messageId,
+            status: status.status,
+            code: status.errorCode,
+          })),
+        );
+      },
+    });
+    const body = JSON.stringify({
+      entry: [
+        {
+          changes: [
+            {
+              value: {
+                statuses: [
+                  {
+                    id: "wamid.out1",
+                    status: "delivered",
+                    timestamp: "1790000000",
+                    recipient_id: "21628287799",
+                  },
+                  {
+                    id: "wamid.out2",
+                    status: "failed",
+                    timestamp: "1790000001",
+                    recipient_id: "21628287799",
+                    errors: [{ code: 131047, title: "Re-engagement message" }],
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    const response = await handleMetaWebhook(signedRequest(body), deps);
+
+    expect(response.status).toBe(200);
+    expect(recorded).toEqual([
+      [
+        { messageId: "wamid.out1", status: "delivered", code: null },
+        { messageId: "wamid.out2", status: "failed", code: 131047 },
+      ],
+    ]);
+    expect(brainCalls).toHaveLength(0);
+    expect(sent).toHaveLength(0);
+  });
+
+  it("keeps answering Meta when recording statuses fails", async () => {
+    const { deps, brainCalls } = createDeps({
+      recordStatuses: async () => {
+        throw new Error("db down");
+      },
+    });
+    const body = JSON.stringify({
+      entry: [
+        {
+          changes: [
+            {
+              value: {
+                statuses: [
+                  { id: "wamid.out3", status: "read", timestamp: "1790000002" },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    const response = await handleMetaWebhook(signedRequest(body), deps);
+    expect(response.status).toBe(200);
+    expect(brainCalls).toHaveLength(0);
+  });
+
   it("shows the typing indicator after marking the message read", async () => {
     const { deps, reads, typingCalls } = createDeps();
     await handleMetaWebhook(signedRequest(payload("wamid.3", "Ahla")), deps);

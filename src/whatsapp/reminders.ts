@@ -23,10 +23,12 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
-/** Imperative intent ("فكرني", "rappel", "remind me"...). */
-const INTENT = /(ت?فكرني|ت?ذكرني|\brappel(?:le)?\b|\bremind)/i;
+/** Wake-up / alarm words: «réveil», «réveiller», «alarme», «منبه». */
+const WAKE_ALARM = /\br[ée]veil|\balarme?s?\b|منبه/i;
+/** Imperative intent ("فكرني", "rappel", "remind me", "réveille-moi"...). */
+const INTENT = /(ت?فكرني|ت?ذكرني|\brappel(?:le)?\b|\bremind|\br[ée]veill(?:e|es|er|ez|ons|ent)(?:[-\s]moi)?\b|\balarme[sz]?[-\s]moi\b)/i;
 /** Noun form: only treated as a request when a time is present too. */
-const NOUN_INTENT = /تذكير/;
+const NOUN_INTENT = /(?:تذكير|\br[ée]veil\b|\balarme?s?\b|(?:ال)?منبه)/i;
 
 const RELATIVE =
   /(?:بعد|في|\bdans\b|\bin\b)?\s*(\d{1,3})\s*(دقيقة|دقائق|دقايق|minutes?|mins?|min|ساعة|ساعات|سوايع|heures?|heure|heu|يوم|أيام|ايام|jours?|jour|days?|day)/i;
@@ -36,6 +38,8 @@ const RELATIVE_WORD =
 const CLOCK_KEYWORD = /(?:الساعة|السة)\s*(\d{1,2})(?:\s*[:.h]\s*(\d{2}))?/i;
 const CLOCK_COLON = /(\d{1,2})\s*[:h]\s*(\d{2})/i;
 const CLOCK_HEURE = /(\d{1,2})\s*heures?/i;
+/** Bare French hour: "à 9h", "9 h", "9h30" (without the word "heures"). */
+const CLOCK_FRENCH_HOUR = /\b(\d{1,2})\s*h(?:\s*(\d{2}))?\b/i;
 
 const TOMORROW = /(غدوة|غدا|بكرة|\bdemain\b|\btomorrow\b)/i;
 const TODAY = /(اليوم|\baujourd'hui\b|\btoday\b)/i;
@@ -92,12 +96,17 @@ function resolveClock(hour: number, minute: number, day: DayWord, now: Date): Da
 /** Removes intent/time words so only the subject of the reminder remains. */
 function extractTitle(text: string): string {
   const title = text
-    .replace(/ت?فكرني|ت?ذكرني|تذكير|تنجم(?:ي)?|\brappel(?:le)?\b|\bremind(?:\s+me)?\b/gi, " ")
+    .replace(
+      /\b(?:n['’]oublie[zr]?\s+pas\s+de\s+)?(?:me\s+)?r[ée]veill?(?:e|es|er|ez|ons|ent)?(?:[-\s]moi)?\b|\b(?:avec\s+)?alarme?s?\b|(?:ال)?منبه|ت?فكرني|ت?ذكرني|تذكير|تنجم(?:ي)?|\brappel(?:le)?\b|\bremind(?:\s+me)?\b/gi,
+      " ",
+    )
     .replace(RELATIVE, " ")
     .replace(RELATIVE_WORD, " ")
+    .replace(/[àa](?=\s*\d)/gi, " ")
     .replace(CLOCK_KEYWORD, " ")
     .replace(CLOCK_COLON, " ")
     .replace(CLOCK_HEURE, " ")
+    .replace(CLOCK_FRENCH_HOUR, " ")
     .replace(TOMORROW, " ")
     .replace(TODAY, " ")
     .replace(/(?:اخرى|أخرى|اخر|آخر|\bencore\b|\bautre\b|\bplus\b)/gi, " ")
@@ -107,6 +116,11 @@ function extractTitle(text: string): string {
     .trim();
 
   return title.length > 0 ? title.slice(0, 120) : DEFAULT_REMINDER_TITLE;
+}
+
+/** True when the message asks for a wake-up/alarm (still a WhatsApp text). */
+export function wantsWakeAlarm(text: string): boolean {
+  return WAKE_ALARM.test(normalize(text));
 }
 
 /**
@@ -121,7 +135,8 @@ export function parseReminderRequest(text: string, now: Date = new Date()): Remi
     RELATIVE_WORD.test(normalized) ||
     CLOCK_KEYWORD.test(normalized) ||
     CLOCK_COLON.test(normalized) ||
-    CLOCK_HEURE.test(normalized);
+    CLOCK_HEURE.test(normalized) ||
+    CLOCK_FRENCH_HOUR.test(normalized);
 
   if (!INTENT.test(normalized) && !(NOUN_INTENT.test(normalized) && hasTime)) {
     return null;
@@ -146,7 +161,10 @@ export function parseReminderRequest(text: string, now: Date = new Date()): Remi
       ? "today"
       : null;
   const clock =
-    CLOCK_KEYWORD.exec(normalized) ?? CLOCK_COLON.exec(normalized) ?? CLOCK_HEURE.exec(normalized);
+    CLOCK_KEYWORD.exec(normalized) ??
+    CLOCK_COLON.exec(normalized) ??
+    CLOCK_HEURE.exec(normalized) ??
+    CLOCK_FRENCH_HOUR.exec(normalized);
   if (clock) {
     return {
       title,
@@ -176,7 +194,8 @@ export function missingClockHint(text: string): "today" | "tomorrow" | null {
     RELATIVE_WORD.test(normalized) ||
     CLOCK_KEYWORD.test(normalized) ||
     CLOCK_COLON.test(normalized) ||
-    CLOCK_HEURE.test(normalized);
+    CLOCK_HEURE.test(normalized) ||
+    CLOCK_FRENCH_HOUR.test(normalized);
   if (hasTime) return null;
   if (TOMORROW.test(normalized)) return "tomorrow";
   if (TODAY.test(normalized)) return "today";

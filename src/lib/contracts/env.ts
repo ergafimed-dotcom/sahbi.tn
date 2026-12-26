@@ -59,6 +59,16 @@ export const SERVER_ENV = {
    */
   whatsappTemplateReminder: "WHATSAPP_TEMPLATE_REMINDER",
   whatsappTemplateReminderLang: "WHATSAPP_TEMPLATE_REMINDER_LANG",
+  /**
+   * Emergency outbound switch. Missing/false keeps every outgoing WhatsApp
+   * message blocked; set to true only after migration 0041 is applied and the
+   * guard checks pass. Caps are daily counters (Africa/Tunis day).
+   */
+  whatsappOutboundEnabled: "WHATSAPP_OUTBOUND_ENABLED",
+  whatsappDailyOutboundCap: "WHATSAPP_DAILY_OUTBOUND_CAP",
+  whatsappUserDailyCap: "WHATSAPP_USER_DAILY_CAP",
+  /** Credits debited atomically before each outbound message (0 = check only). */
+  whatsappOutboundCreditCost: "WHATSAPP_OUTBOUND_CREDIT_COST",
   /** Emotional reaction hints on inbound messages: "off" disables them. */
   sahbiReactions: "SAHBI_REACTIONS",
   /** Canva REST API app (developer.canva.com -> your app credentials). */
