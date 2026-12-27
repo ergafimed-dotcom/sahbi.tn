@@ -221,6 +221,8 @@ export async function executeBrainTool(input: {
   phone: string;
   userId: string;
   traceId?: string;
+  /** Channel this turn came from; carried into scheduled reminders. */
+  channel?: "whatsapp" | "site" | "telegram";
 }): Promise<BrainToolOutcome> {
   if (!isBrainTool(input.name)) {
     return { text: `Unknown tool: ${input.name}`, isError: true };
@@ -294,7 +296,13 @@ export async function executeBrainTool(input: {
   }
 
   try {
-    const result = await callTool(name, { ...input.args, phone: input.phone });
+    const toolArgs: Record<string, unknown> = { ...input.args, phone: input.phone };
+    if (input.channel) {
+      // Server-side provenance: never let the model choose the reminder channel.
+      toolArgs.channel = input.channel === "telegram" ? "telegram" : "whatsapp";
+      toolArgs.source = `${input.channel}:brain`;
+    }
+    const result = await callTool(name, toolArgs);
     const text = result.content.map((part) => part.text).join("\n");
     const isError = Boolean(result.isError);
     if (LOGGED_TOOLS.has(name)) {

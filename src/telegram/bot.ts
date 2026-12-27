@@ -18,6 +18,7 @@ import {
   TELEGRAM_REMOVE_KEYBOARD,
   type TelegramEvent,
 } from "./client";
+import { parseTelegramLinkCommand, type TelegramLinkCodeStore } from "./link-codes";
 import type { TelegramLinkStore } from "./links";
 
 export interface TelegramBotLogger {
@@ -35,6 +36,8 @@ export interface TelegramBotDeps {
     text: string;
     userId: string | null;
   }): Promise<string>;
+  /** One-time codes issued on WhatsApp; optional in tests and old setups. */
+  linkCodes?: Pick<TelegramLinkCodeStore, "consume">;
   logger?: TelegramBotLogger;
   /** Injectable normalizer for tests; defaults to normalizePhone. */
   normalize?: (raw: string) => string | null;
@@ -43,7 +46,8 @@ export interface TelegramBotDeps {
 export const TELEGRAM_START_TEXT = [
   "أهلا بيك يا صاحبي 👋",
   "أنا Sahbi، المساعد متاعك على Telegram — وهنا الإجابات والتذكيرات مجانية بلا أي فاتورة واتساب.",
-  "باش نربطوك بحسابك، اضغط على الزر تحت وشارك رقمك 📱",
+  "باش نربطوك بحسابك: اضغط على الزر تحت وشارك رقمك 📱",
+  "أو إذا عندك كود ربط من واتساب (اكتب هناك: ربط تيليغرام) ابعثو هنا هكذا: /start link_CODE",
 ].join("\n");
 
 export const TELEGRAM_LINKED_START_TEXT = [
@@ -52,7 +56,7 @@ export const TELEGRAM_LINKED_START_TEXT = [
 ].join("\n");
 
 export const TELEGRAM_ASK_AGAIN_TEXT =
-  "باش نكمّل معاك، لازم تربط رقمك أولاً. اضغط على الزر تحت «اربط رقمي مع Sahbi» 📱";
+  "باش نكمّل معاك، لازم تربط حسابك أولاً. اضغط على الزر تحت «اربط رقمي مع Sahbi» 📱 أو استعمل كود الربط من واتساب: /start link_CODE";
 
 export const TELEGRAM_FOREIGN_CONTACT_TEXT =
   "الرقم هذا موش متاعك. اضغط على الزر وشارك رقمك أنت باش نربطوك بحسابك الصحيح 📱";
@@ -62,6 +66,22 @@ export const TELEGRAM_BAD_PHONE_TEXT =
 
 export const TELEGRAM_BOT_ERROR_TEXT =
   "سمحني يا صاحبي، صار مشكل صغير توّة. عاود اكتبلي بعد شوية 🙏";
+
+export const TELEGRAM_ACCOUNT_LINKED_TEXT = [
+  "✅ تم الربط يا صاحبي!",
+  "حسابك مربوط مع Telegram — نفس المحادثة ونفس الذاكرة.",
+  "من توّة تنجّم تسألني وتطلب تذكيرات قصيرة أو طويلة المدى (متكررة وأوقات صلاة)، وكل شيء يوصلك هنا مجاناً على Telegram.",
+  "باش تفصل الربط وقت ما تحب اكتب: /stop",
+].join("\n");
+
+export const TELEGRAM_LINK_CODE_INVALID_TEXT =
+  "الكود هذا موش صحيح. اطلب كود جديد من واتساب (اكتب هناك: ربط تيليغرام) وابعثو هنا: /start link_CODE";
+
+export const TELEGRAM_LINK_CODE_EXPIRED_TEXT =
+  "الكود هذا انتهت صلاحيتو (15 دقيقة). اطلب كود جديد من واتساب (اكتب: ربط تيليغرام) وعاود جرّب.";
+
+export const TELEGRAM_LINK_CODE_USED_TEXT =
+  "الكود هذا تاستعمل قبل. اطلب كود جديد من واتساب (اكتب: ربط تيليغرام) وعاود جرّب.";
 
 export function telegramLinkedText(phone: string): string {
   return [
@@ -145,7 +165,56 @@ export async function handleTelegramEvent(
   }
 
   // Text events from here on.
-  if (isCommand(event.text, "/stop", "/unlink")) {
+  if (event.kind === "text") {
+    const linkCode = parseTelegramLinkCommand(event.text);
+    const linkCommandAttempt = /^\/(?:start|link)(?:@\w+)?\s+link_/i.test(event.text.trim());
+    if (linkCode || linkCommandAttempt) {
+      const result: Awaited<ReturnType<TelegramLinkCodeStore["consume"]>> = linkCode
+        ? await (deps.linkCodes
+            ? deps.linkCodes.consume(linkCode)
+            : Promise.resolve({ ok: false as const, reason: "invalid" as const })
+          ).catch((error) => {
+            logger?.warn?.("telegram.link_code_consume_failed", {
+              error: error instanceof Error ? error.message : String(error),
+            });
+            return { ok: false as const, reason: "invalid" as const };
+          })
+        : { ok: false, reason: "invalid" };
+      if (!result.ok) {
+        const text =
+          result.reason === "expired"
+            ? TELEGRAM_LINK_CODE_EXPIRED_TEXT
+            : result.reason === "used"
+              ? TELEGRAM_LINK_CODE_USED_TEXT
+              : TELEGRAM_LINK_CODE_INVALID_TEXT;
+        await deps.send({ chatId: event.chatId, text });
+        return;
+      }
+      try {
+        await deps.links.linkToUser({
+          chatId: event.chatId,
+          userId: result.userId,
+          telegramUserId: event.userId,
+          ...(event.username ? { username: event.username } : {}),
+        });
+      } catch (error) {
+        logger?.error?.("telegram.link_failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        await deps.send({ chatId: event.chatId, text: TELEGRAM_BOT_ERROR_TEXT });
+        return;
+      }
+      logger?.info?.("telegram.linked_by_code", { chat_id: event.chatId });
+      await deps.send({
+        chatId: event.chatId,
+        text: TELEGRAM_ACCOUNT_LINKED_TEXT,
+        replyMarkup: TELEGRAM_REMOVE_KEYBOARD,
+      });
+      return;
+    }
+  }
+
+  if (event.kind === "text" && isCommand(event.text, "/stop", "/unlink")) {
     if (linked) {
       await deps.links.unlink(event.chatId).catch(() => {});
       await deps.send({

@@ -21,6 +21,7 @@ import {
   verifyTelegramSecret,
   type TelegramSendInput,
 } from "@/telegram/client";
+import { createSupabaseTelegramLinkCodeStore } from "@/telegram/link-codes";
 import { createSupabaseTelegramLinkStore } from "@/telegram/links";
 
 export const runtime = "nodejs";
@@ -66,6 +67,7 @@ export async function POST(request: Request): Promise<Response> {
   const config = { token };
   const work = handleTelegramEvent(event, {
     links: createSupabaseTelegramLinkStore(),
+    linkCodes: createSupabaseTelegramLinkCodeStore(),
     send: async (input: { chatId: string; text: string; replyMarkup?: unknown }) => {
       const sendInput: TelegramSendInput = {
         chatId: input.chatId,

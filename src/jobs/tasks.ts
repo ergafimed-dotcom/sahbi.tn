@@ -10,6 +10,8 @@ import type { Commitment } from "@/lib/contracts/commitments";
 import { getSupabaseAdmin } from "@/lib/supabase/client";
 import { createSupabaseMemoryService } from "@/memory";
 
+import type { ReminderChannel } from "./channel";
+
 export interface CreateTaskInput {
   phone: string;
   title: string;
@@ -19,6 +21,8 @@ export interface CreateTaskInput {
   remind?: boolean;
   /** Where the task came from, stored in commitments.source_context. */
   source?: string;
+  /** Preferred delivery channel for the queued reminder. */
+  channel?: ReminderChannel;
 }
 
 export interface CreatedTask {
@@ -46,7 +50,11 @@ export async function createTaskWithReminder(input: CreateTaskInput): Promise<Cr
         kind: "commitment_reminder",
         run_at: input.dueAt,
         idempotency_key: `task-reminder:${task.id}:${input.dueAt}`,
-        payload: { commitment_id: task.id, phone: input.phone },
+        payload: {
+          commitment_id: task.id,
+          phone: input.phone,
+          ...(input.channel ? { channel: input.channel } : {}),
+        },
       })
       .select("id")
       .maybeSingle();

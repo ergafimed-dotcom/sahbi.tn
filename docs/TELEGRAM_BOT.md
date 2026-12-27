@@ -36,8 +36,10 @@
 
 ## 2. Supabase
 
-طبّق migration `supabase/migrations/0044_telegram_links.sql` (SQL Editor) — تصنع جدول
-`telegram_links` (chat_id ↔ user_id/phone) مع RLS.
+طبّق migrations `supabase/migrations/0044_telegram_links.sql` و
+`supabase/migrations/0045_telegram_link_codes.sql` (SQL Editor) — تصنع جدولي
+`telegram_links` (chat_id ↔ user_id/phone) و`telegram_link_codes` (كود ربط لمرة وحدة)
+مع RLS.
 
 ## 3. متغيرات البيئة (Vercel Production)
 
@@ -65,10 +67,19 @@ curl -X POST https://sahbi-tn.vercel.app/api/telegram/setup \
 
 - `/start` → يطلب مشاركة الرقم بزر Telegram verified (`request_contact`).
 - مشاركة الرقم → `getOrCreateByPhone(phone)` تربط chat بـSahbi user وتقبل التذكيرات.
+- **ربط سريع بكود من واتساب (بلا مشاركة الرقم):**
+  - المستخدم يكتب في واتساب: «اربط تيليغرام» أو `/link` أو `/telegram`.
+  - Sahbi يولّد كود من 8 حروف صالح 15 دقيقة ولمرة وحدة (`telegram_link_codes`) ويعطيه
+    رابط مباشر `https://t.me/<bot>?start=link_<CODE>` + الأمر `/start link_<CODE>`.
+  - في Telegram: ضغط الرابط أو `/start link_<CODE>` أو `/link <CODE>` يستهلك الكود
+    ويربط نفس `user_id` (نفس المحادثة والذاكرة) بلا نسخ الهاتف في `telegram_links`.
+  - كود منتهي/مستعمل/غالط → رسالة واضحة تطلب كود جديد من واتساب.
 - أي نص من chat مربوط → `runTelegramBrain` (نفس brain: tools، memory، commitments، recurring).
-- `/stop` أو `/unlink` → يفصل الربط.
-- التذكيرات خارج نافذة 24 ساعة (Service) تروح لـTelegram المجاني إذا الحساب مربوط؛
-  إذا لا، Utility template مرة وحدة (dedupe) أو ما تتبعتش.
+- `/stop` أو `/unlink` → يفصل الربط وينضّف المعرّفات.
+- التذكيرات: اللي تتخلق من Telegram (أو آخر محادثة للمستخدم على Telegram) تمشي لـTelegram
+  حتى داخل نافذة 24 ساعة. الباقي: داخل النافذة عبر واتساب (Service مجاني)، خارجها عبر
+  Telegram إذا الحساب مربوط؛ إذا لا، Utility template مرة وحدة (dedupe) أو ما تتبعتش.
+- القناة تتحفظ في `scheduled_jobs.payload.channel` وتمشي مع التكرار (`recurring_tasks`).
 
 ## 6. مراقبة كوتا واتساب
 

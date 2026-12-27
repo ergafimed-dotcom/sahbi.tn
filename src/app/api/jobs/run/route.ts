@@ -24,6 +24,7 @@ import {
   trimMessagesPerUser,
   type DueJob,
 } from "@/jobs";
+import type { ReminderChannel } from "@/jobs/channel";
 import { runInitiativeSweep } from "@/initiatives/sweep";
 import {
   loadInitiativeCandidates,
@@ -142,22 +143,34 @@ export async function GET(request: Request): Promise<Response> {
     if (error) throw new Error(error.message);
     return data?.phone ?? null;
   };
-  const lastUserMessageAt = async (userId: string): Promise<string | null> => {
+  const lastUserActivity = async (
+    userId: string,
+  ): Promise<{ at: string; channel: "telegram" | "whatsapp" } | null> => {
     const { data, error } = await supabase
       .from("messages")
-      .select("created_at")
+      .select("created_at, wa_message_id")
       .eq("user_id", userId)
       .eq("role", "user")
       .order("created_at", { ascending: false })
       .limit(1)
       .maybeSingle();
     if (error) throw new Error(error.message);
-    return (data as { created_at?: string } | null)?.created_at ?? null;
+    const row = data as { created_at?: string; wa_message_id?: string | null } | null;
+    if (!row?.created_at) return null;
+    // Telegram turns are stored with a `tg:` message key; WhatsApp turns
+    // carry Meta's own message id.
+    const waMessageId = typeof row.wa_message_id === "string" ? row.wa_message_id : "";
+    return {
+      at: row.created_at,
+      channel: waMessageId.startsWith("tg:") ? "telegram" : "whatsapp",
+    };
   };
 
   /**
-   * Cost-aware reminder delivery:
-   *  - inside the 24h Service window: WhatsApp free-form (free Service);
+   * Cost-aware, channel-aware reminder delivery:
+   *  - a reminder created on Telegram, or for a user whose last message is on
+   *    Telegram, leaves on Telegram (free) even inside the 24h Meta window;
+   *  - otherwise inside the 24h Service window: WhatsApp free-form (free);
    *  - outside it with a Telegram link: the SAME reminder on Telegram (free,
    *    no Meta Utility template);
    *  - outside it without Telegram: one approved Utility template (deduped).
@@ -167,47 +180,59 @@ export async function GET(request: Request): Promise<Response> {
     text: string;
     userId?: string;
     dedupeKey?: string;
+    channel?: string;
   }): Promise<string[]> => {
     const dedupeKey = input.dedupeKey;
     if (input.userId) {
-      const lastAt = await lastUserMessageAt(input.userId).catch(() => null);
-      if (!isWithinSessionWindow(lastAt)) {
-        const chatId = await telegramLinks
-          ?.findChatByPhone(input.to)
-          .catch(() => null);
-        if (chatId && telegramConfig) {
-          try {
-            const sent = await sendTelegramText(
-              { chatId, text: input.text },
-              telegramConfig,
-            );
-            logger.info("jobs.reminder_via_telegram", {
-              user_id: input.userId,
-              chat_id: chatId,
-            });
-            return sent.messageIds.map((id) => `tg:${id}`);
-          } catch (error) {
-            // Telegram outage: fall through to the WhatsApp template fallback.
-            logger.warn("jobs.reminder_telegram_failed", {
-              user_id: input.userId,
-              chat_id: chatId,
-              error: error instanceof Error ? error.message : String(error),
-            });
-          }
-        }
-        if (reminderTemplateName) {
-          const ids = await reminderSender({
-            to: input.to,
-            text: input.text,
-            forceTemplate: true,
-            ...(dedupeKey ? { dedupeKey } : {}),
+      const userId = input.userId;
+      const last = await lastUserActivity(userId).catch(() => null);
+      // Telegram-first when the reminder was created there or the user's
+      // latest conversation is there: never spend WhatsApp Service/Template.
+      const wantsTelegram =
+        input.channel === "telegram" || last?.channel === "telegram";
+      const withinWindow = isWithinSessionWindow(last?.at ?? null);
+      const tryTelegram = async (): Promise<string[] | null> => {
+        if (!telegramConfig || !telegramLinks) return null;
+        const chatId =
+          (await telegramLinks.findChatByUserId(userId).catch(() => null)) ??
+          (await telegramLinks.findChatByPhone(input.to).catch(() => null));
+        if (!chatId) return null;
+        try {
+          const sent = await sendTelegramText(
+            { chatId, text: input.text },
+            telegramConfig,
+          );
+          logger.info("jobs.reminder_via_telegram", {
+            user_id: userId,
+            chat_id: chatId,
           });
-          logger.info("jobs.reminder_via_template", {
-            user_id: input.userId,
-            template: reminderTemplateName,
+          return sent.messageIds.map((id) => `tg:${id}`);
+        } catch (error) {
+          // Telegram outage: fall through to the WhatsApp path below.
+          logger.warn("jobs.reminder_telegram_failed", {
+            user_id: userId,
+            chat_id: chatId,
+            error: error instanceof Error ? error.message : String(error),
           });
-          return ids;
+          return null;
         }
+      };
+      if (wantsTelegram || !withinWindow) {
+        const viaTelegram = await tryTelegram();
+        if (viaTelegram) return viaTelegram;
+      }
+      if (!withinWindow && reminderTemplateName) {
+        const ids = await reminderSender({
+          to: input.to,
+          text: input.text,
+          forceTemplate: true,
+          ...(dedupeKey ? { dedupeKey } : {}),
+        });
+        logger.info("jobs.reminder_via_template", {
+          user_id: userId,
+          template: reminderTemplateName,
+        });
+        return ids;
       }
     }
     return reminderSender({
@@ -333,8 +358,14 @@ export async function GET(request: Request): Promise<Response> {
       return data as { id: string; user_id: string; title: string; status: string } | null;
     },
     getUserPhone: resolveUserPhone,
-    async send({ to, text, userId, dedupeKey }) {
-      return deliverReminder({ to, text, userId, ...(dedupeKey ? { dedupeKey } : {}) });
+    async send({ to, text, userId, dedupeKey, channel }) {
+      return deliverReminder({
+        to,
+        text,
+        userId,
+        ...(dedupeKey ? { dedupeKey } : {}),
+        ...(channel ? { channel } : {}),
+      });
     },
     recordSent: recordReminderSent,
   });
@@ -376,6 +407,7 @@ export async function GET(request: Request): Promise<Response> {
     phone: string;
     runAt: string;
     label?: string;
+    channel?: ReminderChannel;
   }) => {
     await enqueueRecurringOccurrence(input);
   };
@@ -399,8 +431,14 @@ export async function GET(request: Request): Promise<Response> {
     getUserPhone: resolveUserPhone,
     enqueueNext: enqueueNextOccurrence,
     updateAfterRun: updateRecurringAfterRun,
-    async send({ to, text, userId, dedupeKey }) {
-      return deliverReminder({ to, text, userId, ...(dedupeKey ? { dedupeKey } : {}) });
+    async send({ to, text, userId, dedupeKey, channel }) {
+      return deliverReminder({
+        to,
+        text,
+        userId,
+        ...(dedupeKey ? { dedupeKey } : {}),
+        ...(channel ? { channel } : {}),
+      });
     },
     recordSent: recordRecurringSent,
   });
@@ -421,8 +459,14 @@ export async function GET(request: Request): Promise<Response> {
     getUserPhone: resolveUserPhone,
     enqueueNext: enqueueNextOccurrence,
     updateRecurringAfterRun,
-    async send({ to, text, userId, dedupeKey }) {
-      return deliverReminder({ to, text, userId, ...(dedupeKey ? { dedupeKey } : {}) });
+    async send({ to, text, userId, dedupeKey, channel }) {
+      return deliverReminder({
+        to,
+        text,
+        userId,
+        ...(dedupeKey ? { dedupeKey } : {}),
+        ...(channel ? { channel } : {}),
+      });
     },
     recordCommitmentSent: recordReminderSent,
     recordRecurringSent,

@@ -75,6 +75,13 @@ import { callTool } from "@/mcp/tools";
 import { runBrainTurn } from "@/brain";
 import { brainToolDeclarations, executeBrainTool } from "@/brain/tools";
 import {
+  buildTelegramDeepLink,
+  createSupabaseTelegramLinkCodeStore,
+  parseTelegramLinkRequest,
+  TELEGRAM_LINK_CODE_TTL_MINUTES,
+  telegramLinkInstructionsText,
+} from "@/telegram/link-codes";
+import {
   IMAGE_FAILURE_REPLIES,
   PUBLISH_FAILURE_REPLIES,
   pickVariant,
@@ -802,6 +809,45 @@ export async function POST(request: Request): Promise<Response> {
       };
 
       const memoryCommand = parseMemoryCommand(text);
+
+      // Deterministic, free and allowed at zero credits: issue a one-time
+      // linking code so the same Sahbi account opens on Telegram without
+      // sharing the phone number there.
+      if (parseTelegramLinkRequest(text)) {
+        try {
+          const memory = createSupabaseMemoryService();
+          const user = await memory.accounts.getOrCreateByPhone(phone);
+          const issued = await createSupabaseTelegramLinkCodeStore().issue(user.id);
+          let botUsername = "";
+          try {
+            botUsername =
+              getServerEnv()[SERVER_ENV.telegramBotUsername] ??
+              process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME ??
+              "";
+          } catch {
+            botUsername = process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME ?? "";
+          }
+          const deepLink = buildTelegramDeepLink(botUsername, issued.code);
+          logger.info("whatsapp.telegram_link_code_issued", { user_id: user.id });
+          return finish(
+            telegramLinkInstructionsText({
+              code: issued.code,
+              deepLink,
+              botUsername,
+              minutes: TELEGRAM_LINK_CODE_TTL_MINUTES,
+            }),
+            { skipPromo: true },
+          );
+        } catch (error) {
+          logger.warn("whatsapp.telegram_link_code_failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return finish(
+            "سمحني يا صاحبي، ما نجحتش نولّد كود الربط توّة. عاود جرّب بعد شوية.",
+            { skipPromo: true },
+          );
+        }
+      }
 
       // The announcement invites the user to reply "1" for details. Answer
       // deterministically while the announcement is active, even at zero
@@ -1966,6 +2012,7 @@ export async function POST(request: Request): Promise<Response> {
             args: call.args,
             phone,
             userId: user.id,
+            channel: "whatsapp",
           });
         },
       });

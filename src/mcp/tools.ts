@@ -9,6 +9,7 @@ import { getAccountStore } from "@/lib/accounts";
 import { isCommitmentStatus } from "@/lib/contracts/commitments";
 import { maskSessionCode } from "@/lib/contracts/account";
 import { createTaskWithReminder } from "@/jobs/tasks";
+import { channelFromSource, normalizeReminderChannel } from "@/jobs/channel";
 import {
   cancelRecurringTasks,
   createRecurringTask,
@@ -268,13 +269,16 @@ async function taskCreate(args: Record<string, unknown>): Promise<McpToolResult>
   const title = optionalText(args.title);
   if (!title) throw new Error("title est requis.");
   const agentName = optionalText(args.agentName) ?? optionalText(args.subAgent) ?? "main";
+  const source = optionalText(args.source) ?? `mcp:openbot:${agentName}`;
+  const channel = normalizeReminderChannel(args.channel) ?? channelFromSource(source);
 
   if (args.recurrence && typeof args.recurrence === "object" && !Array.isArray(args.recurrence)) {
     const created = await createRecurringTask({
       phone,
       title,
       rule: args.recurrence,
-      source: `mcp:openbot:${agentName}`,
+      source,
+      ...(channel ? { channel } : {}),
     });
     return textResult({ kind: "recurring", ...created });
   }
@@ -289,7 +293,8 @@ async function taskCreate(args: Record<string, unknown>): Promise<McpToolResult>
     title,
     dueAt,
     remind: args.remind !== false,
-    source: `mcp:openbot:${agentName}`,
+    source,
+    ...(channel ? { channel } : {}),
   });
 
   return textResult(created);
@@ -380,9 +385,34 @@ async function taskSnooze(args: Record<string, unknown>): Promise<McpToolResult>
   });
   if (!updated) throw new Error("Tâche introuvable.");
 
-  await getSupabaseAdmin()
+  const admin = getSupabaseAdmin();
+  const nowIso = new Date().toISOString();
+  const channel = normalizeReminderChannel(args.channel) ?? channelFromSource(optionalText(args.source));
+  if (channel) {
+    // Carry the channel where the user snoozed the task into the pending job.
+    const { data: jobs } = await admin
+      .from("scheduled_jobs")
+      .select("id,payload")
+      .eq("status", "pending")
+      .contains("payload", { commitment_id: taskId });
+    const rows = (jobs ?? []) as Array<{ id: string; payload?: unknown }>;
+    if (rows.length > 0) {
+      for (const row of rows) {
+        const payload =
+          typeof row.payload === "object" && row.payload !== null && !Array.isArray(row.payload)
+            ? { ...(row.payload as Record<string, unknown>), channel }
+            : { commitment_id: taskId, channel };
+        await admin
+          .from("scheduled_jobs")
+          .update({ run_at: until, payload, updated_at: nowIso })
+          .eq("id", row.id);
+      }
+      return textResult(updated);
+    }
+  }
+  await admin
     .from("scheduled_jobs")
-    .update({ run_at: until, updated_at: new Date().toISOString() })
+    .update({ run_at: until, updated_at: nowIso })
     .eq("status", "pending")
     .contains("payload", { commitment_id: taskId });
 

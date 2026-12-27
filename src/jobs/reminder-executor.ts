@@ -2,6 +2,7 @@
 
 import { DEFAULT_REMINDER_TITLE } from "@/whatsapp/reminders";
 
+import { jobReminderChannel, type ReminderChannel } from "./channel";
 import { jobTraceId, type DueJob, type JobExecutionResult, type JobExecutor } from "./runner";
 
 export interface ReminderCommitment {
@@ -29,6 +30,7 @@ export interface ReminderContext {
     text: string;
     userId: string;
     dedupeKey?: string;
+    channel?: ReminderChannel;
   }): Promise<string[] | void>;
   /** Best-effort persistence of the sent reminder (never blocks delivery). */
   recordSent?(input: ReminderSentRecord): Promise<void>;
@@ -64,11 +66,13 @@ export function createReminderExecutor(context: ReminderContext): JobExecutor {
       if (!phone) throw new Error("No WhatsApp number for this user.");
 
       const text = reminderMessageText(commitment.title);
+      const channel = jobReminderChannel(job.payload);
       const sent = await context.send({
         to: phone,
         text,
         userId: commitment.user_id,
         dedupeKey: `reminder:${job.id}`,
+        ...(channel ? { channel } : {}),
       });
       const waMessageIds = Array.isArray(sent)
         ? sent.filter((id): id is string => typeof id === "string" && id.length > 0)

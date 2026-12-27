@@ -126,6 +126,7 @@ export async function runTelegramBrain(input: TelegramBrainInput): Promise<strin
         args: call.args,
         phone: input.phone,
         userId: user.id,
+        channel: "telegram",
       });
     },
   });

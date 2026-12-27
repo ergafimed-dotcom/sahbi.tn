@@ -21,9 +21,13 @@ function toJob(row: JobRow): DueJob {
   // deliver simultaneous ones as a single message.
   const groupable =
     row.kind === "commitment_reminder" || row.kind === "recurring_reminder";
+  // Explicit Telegram and WhatsApp reminders for one number must never merge
+  // into the same message: channel keeps their batches separate. WhatsApp
+  // (tagged or legacy untagged) reminders share one batch.
+  const channel = payload.channel === "telegram" ? ":telegram" : "";
   const groupKey =
     groupable && typeof payload.phone === "string" && payload.phone.length > 0
-      ? `reminder:${payload.phone}`
+      ? `reminder:${payload.phone}${channel}`
       : undefined;
   return {
     id: row.id,

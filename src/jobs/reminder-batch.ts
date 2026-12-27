@@ -6,6 +6,7 @@
 
 import { DEFAULT_TIMEZONE } from "@/lib/date";
 
+import { jobReminderChannel, type ReminderChannel } from "./channel";
 import { nextOccurrenceDetail } from "./recurrence";
 import {
   recurrenceReminderText,
@@ -29,6 +30,7 @@ export interface ReminderBatchContext {
     phone: string;
     runAt: string;
     label?: string;
+    channel?: ReminderChannel;
   }): Promise<void>;
   updateRecurringAfterRun?(
     id: string,
@@ -39,6 +41,7 @@ export interface ReminderBatchContext {
     text: string;
     userId: string;
     dedupeKey?: string;
+    channel?: ReminderChannel;
   }): Promise<string[] | void>;
   recordCommitmentSent?(input: ReminderSentRecord): Promise<void>;
   recordRecurringSent?(input: RecurringSentRecord): Promise<void>;
@@ -51,6 +54,7 @@ interface PreparedReminder {
   userId: string;
   phone: string;
   text: string;
+  channel?: ReminderChannel;
   commitmentId?: string;
   recurrenceId?: string;
   title?: string;
@@ -83,6 +87,7 @@ export function createReminderBatchExecutor(context: ReminderBatchContext): JobE
     | { kind: "send"; item: PreparedReminder }
   > {
     const traceId = jobTraceId(job);
+    const channel = jobReminderChannel(job.payload);
 
     if (job.kind === "commitment_reminder") {
       const commitmentId =
@@ -102,6 +107,7 @@ export function createReminderBatchExecutor(context: ReminderBatchContext): JobE
           userId: commitment.user_id,
           phone,
           text: reminderMessageText(commitment.title),
+          ...(channel ? { channel } : {}),
           commitmentId: commitment.id,
         },
       };
@@ -135,6 +141,7 @@ export function createReminderBatchExecutor(context: ReminderBatchContext): JobE
         userId: task.user_id,
         phone,
         runAt: next.at.toISOString(),
+        ...(channel ? { channel } : {}),
         ...(next.label ? { label: next.label } : {}),
       });
       await context.updateRecurringAfterRun?.(task.id, {
@@ -151,6 +158,7 @@ export function createReminderBatchExecutor(context: ReminderBatchContext): JobE
           userId: task.user_id,
           phone,
           text: recurrenceReminderText(task, label),
+          ...(channel ? { channel } : {}),
           recurrenceId: task.id,
           title: task.title,
         },
@@ -183,6 +191,7 @@ export function createReminderBatchExecutor(context: ReminderBatchContext): JobE
       text,
       userId: first.userId,
       dedupeKey: `reminder-batch:${first.job.id}`,
+      ...(first.channel ? { channel: first.channel } : {}),
     });
     const waMessageIds = Array.isArray(sent)
       ? sent.filter((id): id is string => typeof id === "string" && id.length > 0)

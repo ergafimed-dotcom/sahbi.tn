@@ -12,6 +12,8 @@ import { DEFAULT_TIMEZONE } from "@/lib/date";
 import { getSupabaseAdmin } from "@/lib/supabase/client";
 import { createSupabaseMemoryService } from "@/memory";
 
+import type { ReminderChannel } from "./channel";
+import { jobReminderChannel } from "./channel";
 import {
   describeRecurrence,
   formatLocalTime,
@@ -78,6 +80,8 @@ export interface CreateRecurringTaskInput {
   rule: unknown;
   now?: Date;
   source?: string;
+  /** Preferred delivery channel carried by every occurrence. */
+  channel?: ReminderChannel;
   timezone?: string;
 }
 
@@ -125,6 +129,7 @@ export async function createRecurringTask(
     userId: user.id,
     phone: input.phone,
     runAt: detail.at.toISOString(),
+    ...(input.channel ? { channel: input.channel } : {}),
     ...(detail.label ? { label: detail.label } : {}),
   });
 
@@ -143,6 +148,7 @@ export interface EnqueueRecurringInput {
   phone: string;
   runAt: string;
   label?: string;
+  channel?: ReminderChannel;
 }
 
 /** Inserts the next occurrence job; idempotent on its key. */
@@ -162,6 +168,7 @@ export async function enqueueRecurringOccurrence(
         payload: {
           recurrence_id: input.recurrenceId,
           phone: input.phone,
+          ...(input.channel ? { channel: input.channel } : {}),
           ...(input.label ? { label: input.label } : {}),
         },
       },
@@ -281,6 +288,7 @@ export interface RecurringContext {
     phone: string;
     runAt: string;
     label?: string;
+    channel?: ReminderChannel;
   }): Promise<void>;
   updateAfterRun?(id: string, patch: { lastRunAt: string; nextRunAt: string }): Promise<void>;
   send(input: {
@@ -289,6 +297,7 @@ export interface RecurringContext {
     title: string;
     userId: string;
     dedupeKey?: string;
+    channel?: ReminderChannel;
   }): Promise<string[] | void>;
   /** Best-effort persistence of the sent reminder (never blocks delivery). */
   recordSent?(input: RecurringSentRecord): Promise<void>;
@@ -316,6 +325,7 @@ export function createRecurringExecutor(context: RecurringContext): JobExecutor 
       const traceId = jobTraceId(job);
       const task = await context.getTask(recurrenceId);
       if (!task || task.status !== "active") return { traceId };
+      const channel = jobReminderChannel(job.payload);
 
       const phone =
         (typeof job.payload.phone === "string" && job.payload.phone) ||
@@ -337,6 +347,7 @@ export function createRecurringExecutor(context: RecurringContext): JobExecutor 
         userId: task.user_id,
         phone,
         runAt: next.at.toISOString(),
+        ...(channel ? { channel } : {}),
         ...(next.label ? { label: next.label } : {}),
       });
       await context.updateAfterRun?.(task.id, {
@@ -352,6 +363,7 @@ export function createRecurringExecutor(context: RecurringContext): JobExecutor 
         text,
         userId: task.user_id,
         dedupeKey: `recurring:${job.id}`,
+        ...(channel ? { channel } : {}),
       });
       const waMessageIds = Array.isArray(sent)
         ? sent.filter((id): id is string => typeof id === "string" && id.length > 0)
