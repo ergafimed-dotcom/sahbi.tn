@@ -176,15 +176,24 @@ export async function GET(request: Request): Promise<Response> {
           ?.findChatByPhone(input.to)
           .catch(() => null);
         if (chatId && telegramConfig) {
-          const sent = await sendTelegramText(
-            { chatId, text: input.text },
-            telegramConfig,
-          );
-          logger.info("jobs.reminder_via_telegram", {
-            user_id: input.userId,
-            chat_id: chatId,
-          });
-          return sent.messageIds.map((id) => `tg:${id}`);
+          try {
+            const sent = await sendTelegramText(
+              { chatId, text: input.text },
+              telegramConfig,
+            );
+            logger.info("jobs.reminder_via_telegram", {
+              user_id: input.userId,
+              chat_id: chatId,
+            });
+            return sent.messageIds.map((id) => `tg:${id}`);
+          } catch (error) {
+            // Telegram outage: fall through to the WhatsApp template fallback.
+            logger.warn("jobs.reminder_telegram_failed", {
+              user_id: input.userId,
+              chat_id: chatId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
         }
         if (reminderTemplateName) {
           const ids = await reminderSender({
