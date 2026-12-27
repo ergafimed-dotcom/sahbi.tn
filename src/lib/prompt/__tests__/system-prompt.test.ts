@@ -58,6 +58,15 @@ describe("buildSystemPrompt", () => {
     expect(prompt).toContain("بلا تأكيد صريح");
   });
 
+  it("tells Telegram the chat is free and never says it consumes credits", () => {
+    const prompt = buildSystemPrompt({
+      now: new Date("2026-12-12T09:05:00.000Z"),
+      channel: "telegram",
+    });
+    expect(prompt).toContain("ما تخصمش من رصيد النقاط");
+    expect(prompt).toContain("ما تقولش «كل محادثة تستهلك من الرصيد»");
+  });
+
   it("never turns a person mentioned in the chat into the user's name", () => {
     const prompt = buildSystemPrompt({ now: new Date("2026-12-12T09:05:00.000Z") });
     expect(prompt).toContain("ما هيش بالضرورة اسم المستخدم");
