@@ -52,7 +52,7 @@ export const TELEGRAM_START_TEXT = [
 
 export const TELEGRAM_LINKED_START_TEXT = [
   "أهلا بيك مرة أخرى يا صاحبي 👋",
-  "حسابك مربوط ومزيان. اسألني أي شيء أو قولّي «ذكّرني...» والجواب يجيك هنا مجاناً.",
+  "حسابك مربوط توّة. اسألني أي شيء أو قولّي «ذكّرني...» والجواب يجيك هنا مجاناً.",
 ].join("\n");
 
 export const TELEGRAM_ASK_AGAIN_TEXT =
