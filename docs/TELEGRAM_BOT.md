@@ -75,6 +75,8 @@ curl -X POST https://sahbi-tn.vercel.app/api/telegram/setup \
     ويربط نفس `user_id` (نفس المحادثة والذاكرة) بلا نسخ الهاتف في `telegram_links`.
   - كود منتهي/مستعمل/غالط → رسالة واضحة تطلب كود جديد من واتساب.
 - أي نص من chat مربوط → `runTelegramBrain` (نفس brain: tools، memory، commitments، recurring).
+- أوامر deterministic بلا AI: `/help` (دليل الاستعمال)، `/reminders` أو `/tasks` (قائمة
+  التذكيرات القادمة والروتينات من نفس المخزن مع توقيت تونس)، `/start` (ترحيب).
 - `/stop` أو `/unlink` → يفصل الربط وينضّف المعرّفات.
 - التذكيرات: اللي تتخلق من Telegram (أو آخر محادثة للمستخدم على Telegram) تمشي لـTelegram
   حتى داخل نافذة 24 ساعة. الباقي: داخل النافذة عبر واتساب (Service مجاني)، خارجها عبر

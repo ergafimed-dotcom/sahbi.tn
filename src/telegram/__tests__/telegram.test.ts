@@ -4,7 +4,10 @@ import {
   handleTelegramEvent,
   TELEGRAM_ACCOUNT_LINKED_TEXT,
   TELEGRAM_ASK_AGAIN_TEXT,
+  TELEGRAM_BOT_ERROR_TEXT,
   TELEGRAM_FOREIGN_CONTACT_TEXT,
+  TELEGRAM_HELP_TEXT,
+  TELEGRAM_LINKED_START_TEXT,
   TELEGRAM_LINK_CODE_EXPIRED_TEXT,
   TELEGRAM_LINK_CODE_INVALID_TEXT,
   TELEGRAM_LINK_CODE_USED_TEXT,
@@ -69,6 +72,7 @@ function setup(
       | { ok: true; userId: string }
       | { ok: false; reason: "invalid" | "expired" | "used" }
     >;
+    listReminders?: (input: { userId: string; phone: string }) => Promise<string>;
   } = {},
 ) {
   const { store, unlinked, linkedByCode } = createLinkStore(initial);
@@ -82,6 +86,7 @@ function setup(
     deps: {
       links: store,
       ...(options.consume ? { linkCodes: { consume: options.consume } } : {}),
+      ...(options.listReminders ? { listReminders: options.listReminders } : {}),
       async send(input: { chatId: string; text: string; replyMarkup?: unknown }) {
         sent.push(input);
       },
@@ -304,5 +309,62 @@ describe("Telegram bot conversation", () => {
     const { deps, sent } = setup();
     await handleTelegramEvent(textEvent("/start sahbi"), deps);
     expect(sent[0]?.text).toBe(TELEGRAM_START_TEXT);
+  });
+
+  it("answers /help with the command guide and /start with the welcome back", async () => {
+    const { deps, sent, brainCalls } = setup({
+      chatId: "900",
+      userId: "u1",
+      phone: "+21628287799",
+    });
+    await handleTelegramEvent(textEvent("/help"), deps);
+    expect(sent[0]?.text).toBe(TELEGRAM_HELP_TEXT);
+    await handleTelegramEvent(textEvent("/start"), deps);
+    expect(sent[1]?.text).toBe(TELEGRAM_LINKED_START_TEXT);
+    expect(TELEGRAM_LINKED_START_TEXT).not.toContain("مزيان");
+    expect(brainCalls).toHaveLength(0);
+  });
+
+  it("lists reminders and routines deterministically on /reminders and /tasks", async () => {
+    const calls: Array<{ userId: string; phone: string }> = [];
+    const { deps, sent, brainCalls } = setup(
+      { chatId: "900", userId: "u1", phone: "+21628287799" },
+      {
+        listReminders: async (input) => {
+          calls.push(input);
+          return "⏰ تذكيراتك الجاية:\n• 27/12 الساعة 14:30 — فاتورة الماء";
+        },
+      },
+    );
+    await handleTelegramEvent(textEvent("/reminders@SahbiTnBot"), deps);
+    await handleTelegramEvent(textEvent("/tasks"), deps);
+    expect(calls).toEqual([
+      { userId: "u1", phone: "+21628287799" },
+      { userId: "u1", phone: "+21628287799" },
+    ]);
+    expect(sent[0]?.text).toContain("فاتورة الماء");
+    expect(sent[1]?.text).toContain("فاتورة الماء");
+    expect(brainCalls).toHaveLength(0);
+  });
+
+  it("keeps /reminders away from the brain and reports failures honestly", async () => {
+    const { deps, sent, brainCalls } = setup(
+      { chatId: "900", userId: "u1", phone: "+21628287799" },
+      {
+        listReminders: async () => {
+          throw new Error("db down");
+        },
+      },
+    );
+    await handleTelegramEvent(textEvent("/reminders"), deps);
+    expect(brainCalls).toHaveLength(0);
+    expect(sent[0]?.text).toBe(TELEGRAM_BOT_ERROR_TEXT);
+  });
+
+  it("asks an unlinked chat to link before /reminders", async () => {
+    const { deps, sent, brainCalls } = setup();
+    await handleTelegramEvent(textEvent("/reminders"), deps);
+    expect(sent[0]?.text).toBe(TELEGRAM_ASK_AGAIN_TEXT);
+    expect(brainCalls).toHaveLength(0);
   });
 });

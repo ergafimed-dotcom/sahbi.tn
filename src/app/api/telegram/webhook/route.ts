@@ -14,6 +14,7 @@ import { getServerEnv } from "@/lib/env/server";
 import { logger } from "@/lib/logger";
 import { handleTelegramEvent } from "@/telegram/bot";
 import { runTelegramBrain } from "@/telegram/brain";
+import { buildTelegramRemindersText } from "@/telegram/commands";
 import {
   parseTelegramUpdate,
   sendTelegramText,
@@ -68,6 +69,7 @@ export async function POST(request: Request): Promise<Response> {
   const work = handleTelegramEvent(event, {
     links: createSupabaseTelegramLinkStore(),
     linkCodes: createSupabaseTelegramLinkCodeStore(),
+    listReminders: buildTelegramRemindersText,
     send: async (input: { chatId: string; text: string; replyMarkup?: unknown }) => {
       const sendInput: TelegramSendInput = {
         chatId: input.chatId,
