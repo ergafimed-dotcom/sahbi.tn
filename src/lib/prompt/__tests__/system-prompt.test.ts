@@ -58,6 +58,12 @@ describe("buildSystemPrompt", () => {
     expect(prompt).toContain("بلا تأكيد صريح");
   });
 
+  it("never turns a person mentioned in the chat into the user's name", () => {
+    const prompt = buildSystemPrompt({ now: new Date("2026-12-12T09:05:00.000Z") });
+    expect(prompt).toContain("ما هيش بالضرورة اسم المستخدم");
+    expect(prompt).toContain("ما تقولّوش «أنت فلان»");
+  });
+
   it("shapes practical answers: summary first, short steps, fast summaries", () => {
     const prompt = buildSystemPrompt({ now: new Date("2026-12-12T09:05:00.000Z") });
     expect(prompt).toContain("## شكل الجواب");

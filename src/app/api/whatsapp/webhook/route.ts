@@ -1041,27 +1041,9 @@ export async function POST(request: Request): Promise<Response> {
         );
       }
 
-      // Name response handling: if the bot previously asked for the name
-      // and the user replied, store it in Supabase.
-      if (!userName) {
-        const namePattern = /^\s*([أ-ي]{2,}\s*)+[!?.]?\s*$/i;
-        if (namePattern.test(text)) {
-          const extractedName = text.trim().replace(namePattern, "$1").trim();
-          if (extractedName.length >= 2 && extractedName.length <= 30) {
-            try {
-              const memory = createSupabaseMemoryService();
-              const user = await memory.accounts.getOrCreateByPhone(phone);
-              await memory.preferences.set(user.id, "profile:name", extractedName);
-              userName = extractedName;
-              return finish(
-                `✅ Saved name: "Netcharfou ya ${extractedName} ! Kifech najem n3awnek lyoum ?"`,
-              );
-            } catch (e) {
-              logger.warn("whatsapp.name_save_failed", { error: (e instanceof Error ? e.message : String(e)) });
-            }
-          }
-        }
-      }
+      // الأسماء تُحفظ فقط عبر صيغة صريحة («اسمي...»، «ناديني...»)
+      // في parseMemoryCommand، أو عبر أداة الذاكرة. ما ناخذوش أي جملة
+      // عربية قصيرة كأنها اسم المستخدم: هكّا تحفظت «جاوبني» كاسم.
 
       // Recurring reminders and routines ("فكرني كل يوم الساعة 10",
       // "ذكرني كل 3 أيام...", "نبهني وقت الصلاة"): resolved deterministically
